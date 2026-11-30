@@ -301,6 +301,8 @@ def init_auth(app):
             return None
         if request.path == "/mcp" or request.path.startswith("/mcp/"):   # MCP endpoint: own secret key (mcp_server.py)
             return None
+        if request.path.startswith("/.well-known/"):   # 2026-11-30: Claude connector asks for OAuth info here ->
+            return None                                 # plain 404 (= "no sign-in"), not the login page
         # ONLY run / status / test links work with the right secret (?secret=... or header X-Run-Secret)
         run_secret = os.environ.get("RUN_SECRET", "")
         given = request.args.get("secret") or request.headers.get("X-Run-Secret") or ""
