@@ -3320,6 +3320,49 @@ def uae_price_list():
     return out
 
 
+# ---- 2026-11-30 (user: "our price showing suggested price as price in shopify" - YSL1029 table/admin 343,
+# fragrantsouq.com 348): the price a UAE customer SEES = Shopify contextualPricing for country AE (UAE price list +
+# market adjustment / rounding), read for every variant. Used by save_our_shopify_prices; {} -> old price list read.
+UAE_SHOWN_QUERY = """query($after: String) { productVariants(first: 250, after: $after) {
+  pageInfo { hasNextPage endCursor }
+  nodes { sku contextualPricing(context: {country: AE}) { price { amount } } } } }"""
+
+
+def uae_customer_prices():
+    """{SKU: price a UAE customer sees on fragrantsouq.com} ({} when it cannot be read)."""
+    import shopify_create as sc
+    out, after, pages = {}, None, 0
+    try:
+        while pages < 400:
+            res = None
+            for wait in (0, 5, 15, 30):
+                if wait:
+                    time.sleep(wait)
+                res = sc.shopify_graphql(UAE_SHOWN_QUERY, {"after": after})
+                if "THROTTLED" not in str(res.get("errors") or ""):
+                    break
+            data = (res.get("data") or {}).get("productVariants") or {}
+            if res.get("errors") or not data:
+                log(f"[OUR-PRICE] UAE shop prices not read (page {pages + 1}): {str(res.get('errors'))[:200]}")
+                return {}                                  # half a list is worse than none -> old way
+            for n in data.get("nodes") or []:
+                sku = (n.get("sku") or "").strip().upper()
+                amt = ((n.get("contextualPricing") or {}).get("price") or {}).get("amount")
+                if sku and amt not in (None, "") and sku not in out:
+                    out[sku] = round(float(amt), 2)
+            pages += 1
+            info = data.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                break
+            after = info.get("endCursor")
+            time.sleep(1)
+    except Exception as ex:
+        log(f"[OUR-PRICE] UAE shop prices not read: {ex}")
+        return {}
+    log(f"[OUR-PRICE] UAE shop prices: {len(out)} SKUs ({pages} pages)")
+    return out
+
+
 def save_our_shopify_prices(cur, wanted=None):
     """Shopify UAE price (price list, else variant price) -> competitor_table.uae_price where it differs.
     Uses the variant prices of the last our_stock_numbers() pass. Returns how many products changed."""
@@ -3327,7 +3370,12 @@ def save_our_shopify_prices(cur, wanted=None):
     if not vprice:
         log("[OUR-PRICE] no Shopify variant prices read -> our prices not changed")
         return 0
-    prices = {**vprice, **uae_price_list()}                 # price list wins over the variant price
+    shown = uae_customer_prices()                           # the price a UAE customer really SEES (2026-11-30)
+    prices = {**vprice, **(shown or uae_price_list())}      # else: price list wins over the variant price
+    diff = [k for k, v in shown.items() if k in vprice and abs(vprice[k] - v) >= 0.01]
+    if diff:
+        log(f"[OUR-PRICE] {len(diff)} SKUs: UAE shop price differs from the Shopify variant price "
+            f"(e.g. {', '.join(f'{k} {vprice[k]}->{shown[k]}' for k in diff[:8])})")
     sql = """UPDATE competitor_table c SET uae_price = v.price, uae_price_website = TRUE, updated_at = NOW()
                FROM (VALUES %s) AS v(sku, price)
               WHERE UPPER(TRIM(c.sku)) = v.sku AND c.uae_price IS DISTINCT FROM v.price"""
