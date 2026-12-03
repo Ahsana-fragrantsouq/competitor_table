@@ -1513,6 +1513,13 @@ def competitors():
 
     conn = db_conn()
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    # DATABASE v2 step 5 (2026-12-03, user: "Bring the Database v2 redesign from the TEST copy into production"): the
+    # Competitor table tab reads suggested price + least price from the NEW tables (view pricing.competitor_table,
+    # newdb.py SECTION 3g). Only this page, only this request. On production only when NEWDB_PRODUCTION=on and
+    # NEWDB_PAGE_PRICES=on in Render. Any problem -> old prices, page still works.
+    if src.get("kind") == "competitor":
+        import newdb
+        newdb.use_new_prices(conn, cur)
     rows, total, pages, exists = [], 0, 1, False
     new_info = None                                        # "N new products added" for this shop (last full list)
     try:

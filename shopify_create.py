@@ -182,7 +182,10 @@ def _conn():
     global _col_ready
     conn = _hooks["connect"]()
     if not _col_ready:
-        conn.cursor().execute(SHOPIFY_ID_SQL)
+        import newdb
+        cur = conn.cursor()
+        if not newdb.item_master_moved(cur):             # database v2 step 6 (2026-12-03): item_master is a view
+            cur.execute(SHOPIFY_ID_SQL)                  # after the move, nothing to add
         conn.commit()
         _col_ready = True
     return conn

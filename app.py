@@ -184,6 +184,7 @@ from ajmal import ajmal_bp                         # /ajmal/test, /ajmal/run, /a
 from alharamain import alharamain_bp               # /alharamain/test, /alharamain/run, /alharamain/status
 from reefperfumes import reefperfumes_bp           # /reefperfumes/test, /reefperfumes/run, /reefperfumes/status
 import brand_refresh                               # Item Master -> Brands: Refresh all / one brand (brand_refresh.py)
+from newdb import newdb_bp                         # NEW DATABASE v2: /newdb/test, /newdb/run, /newdb/status ... (newdb.py)
 # price_check.py is optional: if the file is not uploaded to GitHub, the app still starts (without /price-check)
 try:
     from price_check import price_check_bp         # /price-check/run, /price-check/status (daily price check)
@@ -318,6 +319,10 @@ app.register_blueprint(ajmal_bp)                   # Ajmal (ajmal.py, menu Brand
 app.register_blueprint(alharamain_bp)              # Al Haramain (alharamain.py, menu Brands Store)
 app.register_blueprint(reefperfumes_bp)            # Reef Perfumes (reefperfumes.py, menu Brands Store)
 app.register_blueprint(brand_refresh.refresh_bp)   # POST /brands/refresh, GET /brands/refresh/status
+# NEW DATABASE v2 (2026-12-03, user: "Bring the Database v2 redesign from the TEST copy into production"): new tables
+# are built NEXT TO the old ones (newdb.py + db_v2/*.sql). On this production database everything in newdb.py stays
+# OFF until Render -> Environment has NEWDB_PRODUCTION=on (newdb.production_locked()).
+app.register_blueprint(newdb_bp)
 if price_check_bp is not None:
     app.register_blueprint(price_check_bp)
     print("[PC] Daily price check routes registered: /price-check/run, /price-check/status", flush=True)
@@ -3191,6 +3196,8 @@ def automate_save_route():
                          AND auto_sent_price IS DISTINCT FROM suggested_price AND """ + skip_auto.NOT_SKIPPED_SQL,
                     ([b.lower() for b in auto],))
         to_update = cur.fetchone()[0]
+        import newdb                                         # 2026-12-03 (database v2): automatic brands in the new
+        newdb.mirror_price_settings_safe(cur, "AUTOMATE")    # tables at once (does nothing while production is locked)
         conn.commit()
     finally:
         cur.close()

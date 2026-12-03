@@ -14,7 +14,9 @@ Menu Bundle ▾ -> Bundles (/bundle) | Create bundle form (/bundle/new). Creatin
 
 Where things are (change them here):
   SECTION 1  settings        -> BUNDLE_OPTIONS (menu), MIN_ITEMS / MAX_ITEMS / MAX_QTY, SKU_JOIN
-  SECTION 2  table           -> BUNDLES_CREATE (bundles)
+  SECTION 2  table           -> BUNDLES_CREATE (bundles) - the OLD table
+  SECTION 2b new tables      -> database v2 (2026-12-03 on production): sales.bundles + sales.bundle_items once
+                                /newdb-bundles/run has copied the old bundles and NEWDB_BUNDLES=on (use_new)
   SECTION 3  products        -> product_rows(), GET /bundle/products?q= (search for the form)
   SECTION 4  Shopify stock   -> shopify_stock() (live 'available' of one SKU)
   SECTION 5  create / edit   -> POST /bundle/create, POST /bundle/update (same checks, _save_bundle)
@@ -87,12 +89,137 @@ def money(x):
     return Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+# ============================================================ SECTION 2b: NEW tables (database v2, step 6)
+# 2026-11-30 (user: "start step 6"; design step 6 "Move bundles and Item Master pages").
+# Once /newdb-bundles/run has copied the old bundles (newdb.py SECTION 3h), this page reads and saves
+#   sales.bundles       one row per bundle (SKU, title, discount, active until ...)
+#   sales.bundle_items  its products (core.products) + quantity, in the order picked
+# The old table `bundles` is then left as it was (a backup, not changed any more).
+# User's choice: the bundle price is worked out LIVE = products' current UAE price x qty - discount (not saved).
+# Product name / SKU / UAE price / picture / stock still come from Item Master + Competitor table (live) until the
+# Item Master page moves too - until then the new core tables are the copy made by step 2 (/newdb/run).
+# To go back to the old table: BUNDLES_NEW_TABLES = False.
+BUNDLES_NEW_TABLES = True
+NEW_DONE_SQL = """SELECT to_regclass('sales.bundles') IS NOT NULL
+                     AND to_regclass('public.newdb_reports') IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM public.newdb_reports
+                                  WHERE report->>'job' = 'step 6: bundles -> sales.bundles'
+                                    AND report->>'result' = 'SAVED') AS ok"""
+
+
+class BundleError(Exception):
+    """A problem to show the person (not a crash)."""
+
+
+def use_new(cur):
+    """True = this page uses sales.bundles (copy saved; on production only when switched on in Render)."""
+    import newdb
+    if not BUNDLES_NEW_TABLES or newdb.production_locked():
+        return False
+    # 2026-12-03 (production plan, user OK): on the production database the Bundles page (and the claude.ai
+    # connector's "list bundles") use the new tables only when Render -> Environment also has NEWDB_BUNDLES=on.
+    # Remove it = back to the old table at once.
+    if newdb.db_name() == newdb.PRODUCTION_DB and not newdb.env_on("NEWDB_BUNDLES"):
+        return False
+    cur.execute(NEW_DONE_SQL)
+    r = cur.fetchone()
+    return bool(r["ok"] if isinstance(r, dict) else r[0])
+
+
+def new_load(cur, bid=None, q=None):
+    """Bundles from the new tables, in the SAME shape the page used before (items list, total_price,
+    discount_aed, bundle_price ...), prices worked out live. bid = one bundle, q = search title / SKU."""
+    where, params = "", []
+    if bid is not None:
+        where, params = "WHERE b.id = %s", [bid]
+    elif q:
+        where, params = "WHERE b.title ILIKE %s OR b.sku ILIKE %s", [f"%{q}%", f"%{q}%"]
+    cur.execute(f"SELECT b.* FROM sales.bundles b {where} ORDER BY b.id DESC LIMIT 500", params)
+    rows = [dict(r) for r in cur.fetchall()]
+    if not rows:
+        return []
+    # last_price: our UAE price kept in the new tables even after an Item Master delete (M5 below)
+    cur.execute("""SELECT bi.bundle_id, bi.qty, p.legacy_id AS fi, p.sku, p.product_name,
+                          (SELECT pl.price FROM core.product_listings pl
+                            WHERE pl.product_id = p.id AND pl.channel_code = 'web_uae') AS last_price
+                     FROM sales.bundle_items bi JOIN core.products p ON p.id = bi.product_id
+                    WHERE bi.bundle_id = ANY(%s) ORDER BY bi.bundle_id, bi.position""", ([r["id"] for r in rows],))
+    lines = cur.fetchall()
+    now = {r["fi"]: r for r in product_rows(cur, " WHERE im.fi_record_id = ANY(%s)",
+                                            [list({l["fi"] for l in lines})], limit=len(lines) + 1)}
+    by_bundle = {}
+    for l in lines:
+        p = now.get(l["fi"]) or {}
+        # QA FIX M5 (2026-12-02, user: "no need to delete or change price"): a product deleted from Item Master
+        # keeps its last UAE price, so the bundle price does not change (it was counted as AED 0 before).
+        price = p.get("price") if p else (float(l["last_price"]) if l["last_price"] is not None else None)
+        by_bundle.setdefault(l["bundle_id"], []).append(
+            {"fi": l["fi"], "sku": p.get("sku") or l["sku"], "name": p.get("name") or l["product_name"],
+             "qty": int(l["qty"]), "price": price or 0.0, "image": p.get("image")})
+    for b in rows:
+        b["items"] = by_bundle.get(b["id"], [])
+        total = sum(money(it["price"]) * it["qty"] for it in b["items"])
+        dval = money(b["discount_value"] or 0)
+        disc = money(total * dval / 100) if b["discount_type"] == "percent" else dval
+        b.update(total_price=total, discount_aed=disc, bundle_price=max(Decimal("0"), total - disc))
+        if not b.get("updated_by"):                         # never changed after it was made
+            b["updated_at"] = None
+    return rows
+
+
+def new_write(cur, bid, fields, items, user):
+    """Save one bundle in the new tables. fields = sales.bundles column -> value; items = [(fi, qty)] in order.
+    bid None = new bundle. Returns the bundle id. BundleError = tell the person why it was not saved."""
+    fis = [fi for fi, _ in items]
+    cur.execute("SELECT legacy_id, id FROM core.products WHERE legacy_id = ANY(%s)", (fis,))
+    pid = {r["legacy_id"]: r["id"] for r in cur.fetchall()}
+    missing = [fi for fi in fis if fi not in pid]
+    if missing:
+        raise BundleError("product not in the new tables yet (made in Item Master after the step 2 copy): "
+                          + ", ".join(missing))
+    if "sku" in fields:
+        cur.execute("SELECT id FROM sales.bundles WHERE upper(sku) = upper(%s) AND id <> %s",
+                    (fields["sku"], bid if bid is not None else -1))
+        other = cur.fetchone()
+        if other:
+            raise BundleError(f"bundle #{other['id']} already has SKU {fields['sku']} - edit that bundle instead")
+    cols = list(fields)
+    vals = [psycopg2.extras.Json(v) if isinstance(v, (dict, list)) else v for v in fields.values()]
+    if bid is None:
+        cur.execute(f"INSERT INTO sales.bundles ({', '.join(cols)}, created_by) "
+                    f"VALUES ({', '.join(['%s'] * len(cols))}, %s) RETURNING id", vals + [user])
+    else:
+        cur.execute(f"UPDATE sales.bundles SET {', '.join(c + ' = %s' for c in cols)}, updated_by = %s, "
+                    f"updated_at = now() WHERE id = %s RETURNING id", vals + [user, bid])
+    got = cur.fetchone()
+    if not got:
+        raise BundleError("bundle not found (removed?)")
+    bid = got["id"]
+    cur.execute("DELETE FROM sales.bundle_items WHERE bundle_id = %s", (bid,))
+    psycopg2.extras.execute_values(cur, "INSERT INTO sales.bundle_items (bundle_id, product_id, qty, position) VALUES %s",
+                                   [(bid, pid[fi], q, n) for n, (fi, q) in enumerate(items, 1)])
+    return bid
+
+
 # ---- LISTING PERIOD (2026-11-13, user: "if date given the stock will be zero after the date, otherwise infinity")
 LISTING_TZ = ZoneInfo("Asia/Dubai")        # the day changes at midnight UAE time
 
 
 def today_ae():
     return datetime.now(LISTING_TZ).date()
+
+
+def bundle_key(items, price):
+    """What makes two bundles 'the same' (user 2026-12-02: same products, price, SKU): products + quantities + price.
+    (The SKU is made from the products, so same products = same SKU.)"""
+    if isinstance(items, str):
+        items = json.loads(items or "[]")
+    return (tuple(sorted((str(it.get("fi") or ""), int(it.get("qty") or 1)) for it in items or [])),
+            money(price or 0))
+
+
+def same_bundle(items_a, price_a, items_b, price_b):
+    return bundle_key(items_a, price_a) == bundle_key(items_b, price_b)
 
 
 def bundle_stock(items, stock_of, active_until, today=None):
@@ -288,6 +415,30 @@ def _save_bundle(bid):
         sku = SKU_JOIN.join(it["sku"].upper() for it in items)
         for it in items:
             it.pop("shopify_id", None)
+        if use_new(cur):                                     # database v2 (SECTION 2b): sales.bundles
+            try:
+                bid = new_write(cur, bid, {"title": title, "sku": sku, "discount_type": dtype, "discount_value": dval,
+                                           "active_until": until, "stock_check": stock},
+                                [(it["fi"], it["qty"]) for it in items], g.get("user"))
+            except BundleError as ex:
+                conn.rollback()
+                return jsonify({"ok": False, "error": ("Not added: " if what == "Add" else "Not saved: ") + str(ex)}), 400
+            conn.commit()
+            log(f"[BUNDLE] {what} saved #{bid} in sales.bundles '{title}' SKU {sku}: total {total} - {disc} = "
+                f"{total - disc}, active until {until or 'no end date'}")
+            return jsonify({"ok": True, "id": bid, "sku": sku, "title": title, "bundle_price": float(total - disc)})
+        # Duplicate bundles (2026-12-02 on test, brought to production 2026-12-03 - user: "if there are 2 bundle with
+        # same product, price, sku neglect one"): a bundle with the SAME SKU, the SAME products (and quantities) and
+        # the SAME bundle price as another bundle is not saved again. (The new tables above already refuse any second
+        # bundle with the same SKU.)
+        cur.execute("SELECT id, items, bundle_price FROM bundles WHERE upper(sku) = upper(%s) AND id <> %s",
+                    (sku, bid if bid is not None else -1))
+        twin = next((r["id"] for r in cur.fetchall() if same_bundle(r["items"], r["bundle_price"], items, total - disc)),
+                    None)
+        if twin:
+            log(f"[BUNDLE] {what} NOT saved - same products, SKU and price as bundle #{twin}")
+            return jsonify({"ok": False, "error": ("Not added" if bid is None else "Not saved")
+                            + f" - bundle #{twin} already has the same products, SKU {sku} and price"}), 409
         vals = (title, sku, json.dumps(items), total, dtype, dval, disc, total - disc, json.dumps(stock), until,
                 g.get("user"))
         if bid is None:
@@ -754,8 +905,11 @@ def bundle_edit(bid):
             cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
             cur.execute(BUNDLES_CREATE)
             conn.commit()
-            cur.execute("SELECT * FROM bundles WHERE id = %s", (bid,))
-            b = cur.fetchone()
+            if use_new(cur):                                 # database v2 (SECTION 2b)
+                b = (new_load(cur, bid=bid) or [None])[0]
+            else:
+                cur.execute("SELECT * FROM bundles WHERE id = %s", (bid,))
+                b = cur.fetchone()
             if not b:
                 return redirect("/bundle")
             saved = b["items"] or []
@@ -789,12 +943,30 @@ def bundle_list():
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute(BUNDLES_CREATE)
         conn.commit()
-        if q:
+        new = use_new(cur)
+        if new:                                              # database v2 (SECTION 2b), prices worked out live
+            rows = new_load(cur, q=q)
+        elif q:
             cur.execute("SELECT * FROM bundles WHERE title ILIKE %s OR sku ILIKE %s ORDER BY id DESC LIMIT 500",
                         (f"%{q}%", f"%{q}%"))
+            rows = cur.fetchall()
         else:
             cur.execute("SELECT * FROM bundles ORDER BY id DESC LIMIT 500")
-        rows = cur.fetchall()
+            rows = cur.fetchall()
+        # Duplicate bundles (2026-12-02 on test, brought to production 2026-12-03 - user: "if there are 2 bundle with
+        # same product, price, sku neglect one"): when 2+ bundles have the same SKU, products (quantities) and bundle
+        # price, only the first one (lowest id) is shown; the copies are left out. Nothing is deleted from the table.
+        first, dupes, kept = {}, [], []
+        for b in sorted(rows, key=lambda r: r["id"]):
+            k = ((b.get("sku") or "").upper(),) + bundle_key(b["items"], b["bundle_price"])
+            if k in first:
+                dupes.append(f"#{b['id']} (same as #{first[k]})")
+            else:
+                first[k] = b["id"]
+                kept.append(b["id"])
+        if dupes:
+            log(f"[BUNDLE] list: {len(dupes)} duplicate bundle(s) left out: {', '.join(dupes)}")
+            rows = [b for b in rows if b["id"] in set(kept)]
         fis = sorted({it.get("fi") for b in rows for it in (b["items"] or []) if it.get("fi")})
         stock_of = {}
         if fis:                                              # our stock of every product in the bundles
@@ -810,7 +982,8 @@ def bundle_list():
         for k in ("total_price", "discount_value", "discount_aed", "bundle_price"):
             b[k] = float(b[k] or 0)
     nav_html, nav_css = _nav("bundle-list")
-    log(f"[BUNDLE] list: {len(rows)} bundles{f' for {q!r}' if q else ''}")
+    log(f"[BUNDLE] list: {len(rows)} bundles{f' for {q!r}' if q else ''} "
+        f"(from {'sales.bundles - new tables' if new else 'old table bundles'})")
     return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin(),
                                   at_buttons=AT_BUTTONS)
 
@@ -827,7 +1000,8 @@ def bundle_delete():
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor()
-        cur.execute("DELETE FROM bundles WHERE id = %s RETURNING title, sku", (bid,))
+        new = use_new(cur)                                   # database v2: its products go with it (ON DELETE CASCADE)
+        cur.execute(f"DELETE FROM {'sales.bundles' if new else 'bundles'} WHERE id = %s RETURNING title, sku", (bid,))
         row = cur.fetchone()
         conn.commit()
     except Exception as ex:
@@ -1062,6 +1236,7 @@ def bundle_airtable_load():
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute(BUNDLES_CREATE)
+        new = use_new(cur)                                   # database v2 (SECTION 2b): load into sales.bundles
         for rec in recs:
             b, why = at_build(rec, known, by_sku)
             name = _at_first(rec.get("fields") or {}, AT_TITLE_FIELDS)[1] or rec.get("id")
@@ -1073,6 +1248,34 @@ def bundle_airtable_load():
                 skipped.append(f"{name}: products not found in Item Master")
                 continue
             warnings += [f"{v['sku']}: {w}" for w in warn]
+            if new:                                         # database v2: into sales.bundles (price worked out live)
+                cur.execute("SELECT id FROM sales.bundles WHERE airtable_id = %s", (b["airtable_id"],))
+                row = cur.fetchone()
+                if not row:                                 # a form bundle with the same SKU -> take it over
+                    cur.execute("SELECT id FROM sales.bundles WHERE airtable_id IS NULL AND upper(sku) = upper(%s) "
+                                "ORDER BY id LIMIT 1", (v["sku"],))
+                    row = cur.fetchone()
+                rid = row["id"] if row else None
+                # 2026-11-30 (user: "instead of -2 in bundle remove one from duplicate bundle"): an Airtable row whose
+                # SKU another bundle already has = the same bundle entered twice -> not loaded (no "-2" copy)
+                cur.execute("SELECT id FROM sales.bundles WHERE upper(sku) = upper(%s) AND id <> %s",
+                            (v["sku"], rid if rid is not None else -1))
+                if cur.fetchone():
+                    skipped.append(f"{name}: same SKU {v['sku']} as a bundle already in the list - duplicate not loaded")
+                    continue
+                try:
+                    new_write(cur, rid, {"title": v["title"], "sku": v["sku"],
+                                         "discount_type": v["dtype"], "discount_value": v["dval"],
+                                         "description": v["description"] or None, "airtable_id": b["airtable_id"]},
+                              [(it["fi"], it["qty"]) for it in v["items"]], f"{AT_BY} ({g.get('user')})")
+                except BundleError as ex:
+                    skipped.append(f"{name}: {ex}")
+                    continue
+                if rid:
+                    updated += 1
+                else:
+                    added += 1
+                continue
             vals = (v["title"], v["sku"], json.dumps(v["items"]), v["total"], v["dtype"], v["dval"], v["disc"],
                     v["price"], v["description"])
             cur.execute("SELECT id FROM bundles WHERE airtable_id = %s", (b["airtable_id"],))
