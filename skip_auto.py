@@ -112,6 +112,9 @@ def no_auto_save():
             return jsonify({"ok": False, "error": "Product not found"}), 404
         sugg, ours, brand, sku = row
         automatic = brand in HOOKS["automatic_brands"](cur)    # Settings -> Automate: brand ticked?
+        # DATABASE v2 (2026-12-03): the same tick also in the new tables (pricing.product_rules); off while locked
+        import newdb
+        newdb.mirror_rules_safe(cur, fid, "SKIP-AUTO")
         conn.commit()
     finally:
         cur.close()

@@ -262,6 +262,20 @@ def t_list_bundles(a):
     where = " AND ".join("(title || ' ' || sku) ILIKE %s" for _ in words) or "TRUE"
     conn, cur = ro_cursor()
     try:
+        # DATABASE v2 (2026-12-03, user: "may I include a small change so 'list bundles' reads the new bundle
+        # tables?" -> "yes"): once the Bundles page uses the new tables (bundle.use_new: step 6 bundles copy saved
+        # and NEWDB_BUNDLES=on in Render), the bundles come from sales.bundles, with the same fields as before and the
+        # bundle price worked out live like on the page. Still a READ-ONLY session.
+        import bundle
+        if bundle.use_new(cur):
+            keep = ("id", "title", "sku", "items", "total_price", "discount_type", "discount_value", "discount_aed",
+                    "bundle_price", "active_until", "created_by", "created_at")
+            rows = [{k: b.get(k) for k in keep} for b in bundle.new_load(cur)
+                    if all(w.lower() in f"{b.get('title') or ''} {b.get('sku') or ''}".lower() for w in words)]
+            rows = rows[:_limit(a)]
+            for b in rows:
+                b["items"] = [{k: it.get(k) for k in ("qty", "sku", "name", "price")} for it in (b.get("items") or [])]
+            return {"count": len(rows), "bundles": _clean(rows)}
         cur.execute("SELECT to_regclass('bundles') IS NOT NULL AS ok")
         if not cur.fetchone()["ok"]:
             return {"count": 0, "bundles": []}

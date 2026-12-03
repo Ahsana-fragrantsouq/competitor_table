@@ -20,6 +20,12 @@ The page HIDES stock qty, Shopify description and Airtable record id; they are o
   python sql.py "SELECT sku, uae_price, asia_price, america_price, kuwait_price, qatar_price,
                  uae_comparison_price, stock_qty FROM item_master WHERE sku = 'AMF1085'"
 
+DATABASE v2 (2026-12-03, user: "Bring the Database v2 redesign from the TEST copy into production"; Airtable after
+the move: "off"): after /newdb-items/run the table item_master is replaced by a VIEW with the same columns on the new
+tables (core.products, core.product_listings, core.stock_levels, core.product_images). Everything below still reads /
+writes "item_master", the view sends it to the new tables. The old table is kept as item_master_old (backup).
+Loading from Airtable is then OFF (load_all, /item-master/load, and the Airtable part of "Refresh brand").
+
 When it is loaded from Airtable:
   (NOT automatic: only when someone starts it)
   - /item-master/load?secret=XXX   (progress: /item-master/status)   (the page button was removed)
@@ -186,6 +192,18 @@ END $$;
 """
 IM_CREATE += REDESIGN_1A_SQL
 
+
+def create_table(cur):
+    """Run IM_CREATE (table + new columns) - but NOT after the database v2 move (2026-12-03, database v2 to
+    production): item_master is then a VIEW on the new tables (newdb.py SECTION 3i), there are no columns to add.
+    Returns True when the old table was checked."""
+    import newdb
+    if newdb.item_master_moved(cur):
+        return False
+    cur.execute(IM_CREATE)
+    return True
+
+
 SETTINGS_CREATE = """
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY, value TEXT, updated_by TEXT, updated_at TIMESTAMP DEFAULT NOW()
@@ -293,6 +311,17 @@ def load_all(by="auto", only_brands=None):
     Returns the summary (also saved in app_settings 'item_master'). Only one load at a time.
     only_brands = list of brand names -> only those brands' products are saved, nothing is deleted
     (Item Master -> Brands -> Refresh one brand)."""
+    # database v2 step 6 (2026-12-03, user's choice for production: Airtable -> Item Master "off"): once Item Master
+    # is in the new tables there is no Airtable load into it (design open decision "Airtable after migration").
+    conn = _hooks["connect"]()
+    try:
+        import newdb
+        moved = newdb.item_master_moved(conn.cursor())
+    finally:
+        conn.close()
+    if moved:
+        log("[ITEM-MASTER] Load from Airtable is OFF: Item Master is in the new tables (database v2)")
+        return {"skipped": "Load from Airtable is off: Item Master moved to the new tables (database v2)"}
     if not _load_lock.acquire(blocking=False):
         log("[ITEM-MASTER] A load is already running -> not started again")
         return {"error": "already running"}
@@ -372,7 +401,7 @@ def load_all(by="auto", only_brands=None):
         conn = h["connect"]()
         try:
             cur = conn.cursor()
-            cur.execute(IM_CREATE)
+            create_table(cur)
             cur.execute(DELETED_CREATE)                  # deleted on the Item Master page -> NOT loaded again
             cur.execute("SELECT fi_record_id FROM item_master_deleted")
             gone = {r[0] for r in cur.fetchall()}
@@ -624,10 +653,11 @@ def ensure_table(conn):
     """Create item_master / add new columns ONCE after each start (not on every page view: ALTER TABLE locks it)."""
     global _table_ready
     if not _table_ready:
-        conn.cursor().execute(IM_CREATE)
+        old = create_table(conn.cursor())
         conn.commit()
         _table_ready = True
-        log("[ITEM-MASTER] Table item_master ready")
+        log("[ITEM-MASTER] Table item_master ready" if old else
+            "[ITEM-MASTER] Item Master uses the NEW tables (core.products ...; old table = item_master_old)")
 
 
 @item_master_bp.route("/item-master")
@@ -791,6 +821,15 @@ def item_master_load_url():
     secret = _hooks.get("run_secret")
     if not g.get("user") and (not secret or request.args.get("secret") != secret):
         return jsonify({"error": "unauthorized"}), 401
+    conn = _hooks["connect"]()
+    try:
+        import newdb
+        moved = newdb.item_master_moved(conn.cursor())
+    finally:
+        conn.close()
+    if moved:                                            # database v2 step 6: Airtable load is off
+        return jsonify({"started": False, "error": "Load from Airtable is off: Item Master moved to the new tables "
+                                                   "(database v2)"}), 409
     started = start_load("url")
     return jsonify({"started": started, "check_status": "/item-master/status"}), 202 if started else 409
 

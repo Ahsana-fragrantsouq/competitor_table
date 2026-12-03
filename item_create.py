@@ -160,8 +160,8 @@ def _conn():
     conn = _hooks["connect"]()
     if not _ready:
         cur = conn.cursor()
-        cur.execute(item_master.IM_CREATE)
-        cur.execute(SOURCE_SQL)
+        if item_master.create_table(cur):                # not after the database v2 move (item_master = view)
+            cur.execute(SOURCE_SQL)
         cur.execute(brand_sku.BRAND_SKU_CREATE)          # SKU prefixes table (brand_sku.py)
         # items made here BEFORE they were also saved in competitor_table -> copy them in once
         cur.execute("SELECT to_regclass('competitor_table') IS NOT NULL")
