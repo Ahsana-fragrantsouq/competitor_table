@@ -128,7 +128,10 @@ def barcode_save():
             log(f"[BARCODE-EDIT] {user} {sku or fid}: refused {bc}: {err}")
             return jsonify({"ok": False, "error": f"Not saved: {err}"}), 502
         # 2. then our table
+        import audit                                   # QA FIX M6: change history
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)
         cur.execute("UPDATE competitor_table SET barcode = %s, updated_at = NOW() WHERE fi_record_id = %s", (bc, fid))
+        ch.done()
         conn.commit()
     finally:
         cur.close()

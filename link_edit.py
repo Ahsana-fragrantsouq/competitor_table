@@ -296,6 +296,8 @@ def link_save():
         if not row:
             return jsonify({"ok": False, "error": "Product not found"}), 404
         old = row[0]
+        import audit                                   # QA FIX M6: change history
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)
 
         # Branded Perfume / Essenzi have no suggestion / method / score / rejected columns -> only the basic ones
         sister = shop in ("bp", "es")
@@ -338,6 +340,7 @@ def link_save():
         if shop == "ff":
             HOOKS["link_sisters"](cur, fid)            # Branded Perfume + Essenzi follow the French Fragrance link
         HOOKS["recalc_one"](cur, fid)                  # least + suggested price of this product
+        ch.done()                                      # QA FIX M6
         conn.commit()
     finally:
         cur.close()

@@ -226,7 +226,10 @@ def save_shopify_id(fid, sid):
     conn = _conn()
     try:
         cur = conn.cursor()
+        import audit                                     # QA FIX M6: change history ("Create in website")
+        ch = audit.track(cur, "item_master", "fi_record_id", fid)
         cur.execute("UPDATE item_master SET shopify_id = %s WHERE fi_record_id = %s", (str(sid), fid))
+        ch.done()
         conn.commit()
         return cur.rowcount
     finally:

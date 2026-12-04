@@ -19,6 +19,7 @@ Where things are (change them here):
 """
 
 from flask import Blueprint, request, jsonify, g
+import audit                                    # 2026-12-04 change history (from test, QA fix M6)
 
 skip_bp = Blueprint("skip_auto", __name__)
 
@@ -104,6 +105,7 @@ def no_auto_save():
     cur = conn.cursor()
     try:
         cur.execute(HOOKS["create_sql"])                 # makes sure the no_auto column exists
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)     # QA FIX M6: change history
         cur.execute("""UPDATE competitor_table SET no_auto = %s, no_auto_by = %s, no_auto_at = NOW()
                        WHERE fi_record_id = %s RETURNING suggested_price, uae_price, LOWER(brand), sku""",
                     (on, user, fid))
@@ -115,6 +117,7 @@ def no_auto_save():
         # DATABASE v2 (2026-12-03): the same tick also in the new tables (pricing.product_rules); off while locked
         import newdb
         newdb.mirror_rules_safe(cur, fid, "SKIP-AUTO")
+        ch.done()                                        # change history
         conn.commit()
     finally:
         cur.close()

@@ -24,6 +24,7 @@ Where things are (change them here):
                               COMPETITORS (competitor_table prefixes, order = order of tied websites)
   SECTION 2  TRIGGER A     -> copy_sql(): SQL for one list
   SECTION 3  TRIGGER B     -> recalc_sql(): SQL for competitor_table
+  SECTION 3b TRIGGER C     -> audit_sql(): least / suggested price changes -> Change history (ops.audit_log)
   SECTION 4  install()     -> creates / refreshes everything (app.py calls it once when the website starts)
   SECTION 5  remove()      -> switches everything off (python db_triggers.py remove)
 
@@ -175,6 +176,46 @@ CREATE TRIGGER recalc_suggested_price BEFORE INSERT OR UPDATE ON competitor_tabl
 """
 
 
+# ============================================================ SECTION 3b: TRIGGER C (Change history)
+# 2026-12-02 (user: "for audit log i want all features to be added like price and all" -> chose "Least / suggested
+# price"): when a product's least price, least priced website or suggested price changes WITHOUT a person (a
+# competitor price moved, a run, a discount rate recalculation ...), one row goes into ops.audit_log
+# (changed_by = "automatic"). Save buttons record these fields themselves (audit.py sets audit.by_app) -> skipped
+# here, so a change is never written twice. A problem here NEVER stops the price change.
+# Installed ONLY where ops.audit_log exists (database v2) - never on a database without it (production today).
+def audit_sql():
+    return """
+CREATE OR REPLACE FUNCTION audit_least_suggested() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE o jsonb := '{}'::jsonb; n jsonb := '{}'::jsonb;
+BEGIN
+    IF COALESCE(current_setting('audit.by_app', true), '') = '1' THEN RETURN NULL; END IF;
+    IF OLD.least_price IS DISTINCT FROM NEW.least_price THEN
+        o := o || jsonb_build_object('least_price', OLD.least_price);
+        n := n || jsonb_build_object('least_price', NEW.least_price); END IF;
+    IF OLD.least_priced_website IS DISTINCT FROM NEW.least_priced_website THEN
+        o := o || jsonb_build_object('least_priced_website', OLD.least_priced_website);
+        n := n || jsonb_build_object('least_priced_website', NEW.least_priced_website); END IF;
+    IF OLD.suggested_price IS DISTINCT FROM NEW.suggested_price THEN
+        o := o || jsonb_build_object('suggested_price', OLD.suggested_price);
+        n := n || jsonb_build_object('suggested_price', NEW.suggested_price); END IF;
+    BEGIN
+        INSERT INTO ops.audit_log (table_name, record_id, action, changed_by, old_values, new_values)
+        VALUES ('competitor_table', NEW.fi_record_id, 'update', 'automatic', o, n);
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'audit_least_suggested: history not written for % (%)', NEW.fi_record_id, SQLERRM;
+    END;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS audit_least_suggested ON competitor_table;
+CREATE TRIGGER audit_least_suggested AFTER UPDATE ON competitor_table
+    FOR EACH ROW
+    WHEN (OLD.least_price IS DISTINCT FROM NEW.least_price
+          OR OLD.least_priced_website IS DISTINCT FROM NEW.least_priced_website
+          OR OLD.suggested_price IS DISTINCT FROM NEW.suggested_price)
+    EXECUTE FUNCTION audit_least_suggested();
+"""
+
+
 # ============================================================ SECTION 4: install (app.py calls this at start)
 def _columns(cur, table):
     cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = %s", (table,))
@@ -194,6 +235,13 @@ def install(cur):
         return {"installed": False, "missing": sorted(missing)}
     cur.execute(recalc_sql())
     log("[DB-TRIGGERS] TRIGGER B on competitor_table: price / stock / LOP / MOP change -> least + suggested price")
+    cur.execute("SELECT to_regclass('ops.audit_log') IS NOT NULL")
+    if cur.fetchone()[0]:                                    # TRIGGER C only with the Change history table
+        cur.execute(audit_sql())
+        log("[DB-TRIGGERS] TRIGGER C on competitor_table: least / suggested price change -> Change history")
+    else:
+        cur.execute("DROP TRIGGER IF EXISTS audit_least_suggested ON competitor_table")
+        log("[DB-TRIGGERS] TRIGGER C not installed (no ops.audit_log in this database)")
     done = []
     for prefix, table, link_col, price_cols, stock_col in SHOP_LISTS:
         cols = _columns(cur, table)
@@ -215,6 +263,7 @@ def install(cur):
 def remove(cur):
     """Remove both triggers (prices then only follow at the end of each run, like before). Does NOT commit."""
     cur.execute("DROP TRIGGER IF EXISTS recalc_suggested_price ON competitor_table")
+    cur.execute("DROP TRIGGER IF EXISTS audit_least_suggested ON competitor_table")
     for prefix, table, *_ in SHOP_LISTS:
         cur.execute("SELECT to_regclass(%s)", (table,))
         if cur.fetchone()[0] is not None:

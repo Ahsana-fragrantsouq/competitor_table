@@ -304,6 +304,8 @@ def save_item(v, user):
                     (fid, sku, v["brand"], v["perfume_name"], v["size"] or None, v["type"] or None,
                      v["category"] or None, v["product_type"] or None, v["barcode"] or None, name))
         in_ct = add_to_competitor_table(cur, fid)        # also on the Competitor table page
+        import audit                                     # QA FIX M6: change history (new product)
+        audit.write(cur, "item_master", fid, None, audit.snap(cur, "item_master", "fi_record_id", fid))
         conn.commit()                                    # product (both tables) + brand's Next SKU number together
         log(f"[NEW-ITEM] {fid}: saved in item_master" + (" + competitor_table" if in_ct else ""))
         log(f"[NEW-ITEM] {user} created {sku or '(no SKU)'} '{name}' -> item_master {fid}")

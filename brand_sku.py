@@ -303,6 +303,10 @@ def brand_sku_create():
     conn = _hooks["connect"]()
     try:
         row, err = create_brand(conn, body.get("brand"), body.get("sku_prefix"), g.get("user"))
+        if not err:                                      # 2026-12-02: the new brand in the Change history (audit.py)
+            import audit
+            audit.write(conn.cursor(), "brand_sku", row["brand"], None, row)
+            conn.commit()
     except Exception as ex:
         conn.rollback()
         log(f"[BRAND-SKU] Create ERROR: {ex}")

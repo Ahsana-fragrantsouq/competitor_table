@@ -179,7 +179,14 @@ def sp_save(conn, found, user):
                    [(sku, c, v) for sku, r in rows.items() for c, v in r.items()], page_size=2000)
     changed_items = 0
     all_cols = cols + [item_edit.COMPARE_OF[c] for c in cols]
+    hist = {}                                   # QA FIX M6: fi_record_id -> ({old}, {new}) for the Change history
     for c in all_cols:                          # one UPDATE per column (only rows that have this market)
+        cur.execute(f"""SELECT im.fi_record_id, im.{c}, s.val FROM item_master im JOIN sp_in s
+                          ON s.col = %s AND UPPER(REGEXP_REPLACE(COALESCE(im.sku, ''), '\\s', '', 'g')) = s.sku
+                        WHERE im.{c} IS DISTINCT FROM s.val""", (c,))
+        for fid, old, new in cur.fetchall():
+            o, n = hist.setdefault(fid, ({}, {}))
+            o[c], n[c] = old, new
         cur.execute(f"""UPDATE item_master im SET {c} = s.val,
                             edited_fields = COALESCE(im.edited_fields, '{{}}'::jsonb) || jsonb_build_object('{c}', 'shopify')
                         FROM sp_in s
@@ -200,6 +207,8 @@ def sp_save(conn, found, user):
                          AND UPPER(REGEXP_REPLACE(COALESCE(ct.sku, ''), '\\s', '', 'g')) = s.sku
                          AND ct.uae_price IS DISTINCT FROM s.val""")
         ct_changed = cur.rowcount
+    import audit                                # QA FIX M6: one history row per product that changed
+    audit.write_many(cur, "item_master", [(fid, o, n) for fid, (o, n) in hist.items()], by=user)
     conn.commit()
     log(f"[SHOPIFY-PRICES] saved by {user}: {len(rows)} Shopify SKUs, {matched} matched in item_master, "
         f"{changed_items} values changed, competitor_table UAE price changed for {ct_changed}")
