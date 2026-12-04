@@ -1837,10 +1837,17 @@ def move_item_master(cur, report):
     cur.execute("DELETE FROM core.stock_levels WHERE location_code = 'shopify'")
     copy_listings_and_stock(cur, report, im, product_ids)
     copy_images(cur, report, im, product_ids)
+    # 2026-12-04 (owner: "dont move those 44 products new db"): products deleted from Item Master AFTER the last copy
+    # (e.g. PNH1043, EXN1043) must not come back. product_ids holds EVERY product already in the new tables, so it
+    # never marked anything; compare with the rows in Item Master NOW instead.
+    in_item_master_now = [r["fi_record_id"] for r in im if r.get("fi_record_id")]
     cur.execute("""UPDATE core.products SET status = 'deleted', deleted_at = now(), deleted_by = 'Item Master move'
-                    WHERE status <> 'deleted' AND legacy_id IS NOT NULL AND NOT (legacy_id = ANY(%s))""",
-                (list(product_ids),))
-    report["products_marked_deleted_not_in_item_master_now"] = cur.rowcount
+                    WHERE status <> 'deleted' AND legacy_id IS NOT NULL AND NOT (legacy_id = ANY(%s))
+                    RETURNING sku""",
+                (in_item_master_now,))
+    gone = [r[0] for r in cur.fetchall()]
+    report["products_marked_deleted_not_in_item_master_now"] = len(gone)
+    report["products_marked_deleted_list"] = gone
     # the switch: old table kept as backup, the view takes its name
     cur.execute("ALTER TABLE public.item_master RENAME TO item_master_old")
     cur.execute(ITEM_MASTER_VIEW_SQL)
