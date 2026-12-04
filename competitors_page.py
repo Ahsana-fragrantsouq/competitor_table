@@ -385,6 +385,7 @@ ITEM_OPTIONS = [
     ("im-list", "/item-master", "Item Master"),
     ("im-new", "/item-master/new", "Create a new item"),
     ("im-history", "/item-master/history", "Run history"),
+    ("im-changes", "/history", "Change history"),             # QA FIX M6 (2026-12-02): who changed what (audit.py)
     ("im-brands", "/item-master/brands", "Brands"),           # brand list + Auto ticks (moved from Settings -> Automate)
 ]
 # the Brands page uses the Settings page template (SETTINGS_HTML, part 8d) but sits in the Item Master menu
@@ -1074,7 +1075,7 @@ HTML = """
       {% endif %}
     {% endfor %}
     {% if shown.n == 0 %}<div class="shop"><span class="gtin">{% if shown.out %}No competitor has this product in stock{% else %}No competitor has this product{% endif %}</span></div>{% endif %}
-    <div class="date">Updated {{ r.updated.strftime('%d %b, %H:%M') if r.updated else '' }}</div>
+    <div class="date">Updated {{ r.updated.strftime('%d %b, %H:%M') if r.updated else '' }}{% if admin %} · <a href="/history?record={{ r.fi|urlencode }}" target="_blank" style="color:inherit;text-decoration:underline" title="Who changed this product, when, old and new value">History</a>{% endif %}</div>
     {# bottom row: "Show out of stock" (left, only when some are out of stock) + "Skip automatic price" (right) #}
     <div class="cardfoot">
     {% if shown.out %}
@@ -2379,9 +2380,12 @@ def daily_save():
     cur = conn.cursor()
     try:
         cur.execute(SETTINGS_CREATE)
+        import audit                                       # QA FIX M6: change history
+        ch = audit.track(cur, "app_settings", "key", "daily_brands_per_day")
         cur.execute("""INSERT INTO app_settings (key, value, updated_by) VALUES ('daily_brands_per_day', %s, %s)
                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by,
                                                        updated_at = NOW()""", (str(n), user))
+        ch.done()
         conn.commit()
     finally:
         cur.close()

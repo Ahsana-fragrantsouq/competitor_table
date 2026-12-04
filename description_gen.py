@@ -193,9 +193,12 @@ def create_description():
             conn = _hooks["connect"]()
             try:
                 cur = conn.cursor()
+                import audit                     # QA FIX M6: change history
+                ch = audit.track(cur, "item_master", "fi_record_id", fid)
                 cur.execute("""UPDATE item_master SET shopify_description = %s, desc_created_at = NOW()
                                WHERE fi_record_id = %s""", (desc, fid))
                 saved = cur.rowcount
+                ch.done()
                 conn.commit()
             finally:
                 conn.close()

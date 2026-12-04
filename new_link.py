@@ -405,7 +405,10 @@ def new_link_save():
             link, name, price, stock = cur.fetchone()
             log(f"[NEW-LINK] {'ADDED to' if added else 'already in'} {table}: {link}")
         # 3. put it on OUR product, confirmed + prices recalculated
+        import audit                                        # QA FIX M6: change history
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)
         link_edit.set_link(cur, fid, shop, link, name, price, stock, user)
+        ch.done()
         conn.commit()
     except Exception as ex:
         conn.rollback()

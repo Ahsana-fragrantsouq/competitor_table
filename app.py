@@ -163,6 +163,7 @@ from item_create import new_item_bp                # /item-master/new
 import brand_sku                                   # SKU Prefix + Next SKU number per brand (brand_sku.py)
 from brand_sku import brand_sku_bp                 # GET /brand-sku/load?secret= (no page button)
 from run_history import history_bp                 # /item-master/history
+import audit                                       # QA FIX M6: change history -> ops.audit_log, page /history
 from branded_perfume import branded_perfume_bp     # /branded-perfume/test, /load, /run, /status
 from essenzi import essenzi_bp                     # /essenzi/load, /essenzi/status
 from vperfumes import vperfumes_bp                 # /vperfumes/test, /vperfumes/run, /vperfumes/status
@@ -296,6 +297,7 @@ app.register_blueprint(item_master_bp)             # Item Master page (item_mast
 app.register_blueprint(desc_bp)                    # 'Create product description' button (description_gen.py)
 app.register_blueprint(web_bp)                     # 'Create in website' button (shopify_create.py)
 app.register_blueprint(history_bp)                 # Run history page of those buttons (run_history.py)
+app.register_blueprint(audit.audit_bp)             # Change history page /history (audit.py, QA fix M6)
 app.register_blueprint(new_item_bp)                # Create a new item form (item_create.py)
 app.register_blueprint(brand_sku_bp)               # /brand-sku/load?secret= (brand_sku.py)
 app.register_blueprint(branded_perfume_bp)
@@ -2924,11 +2926,13 @@ def ct_suggestion_route():
         url = row[0] if row else None
         if not url:
             return jsonify({"ok": False, "error": "No suggestion for this product any more"}), 404
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)     # QA FIX M6: change history
 
         if action == "notok":
             # remove the suggestion and remember it, so the next match run does not suggest it again
             cur.execute(f"UPDATE competitor_table SET {shop}_suggestion = NULL, {shop}_rejected = %s, "
                         f"updated_at = NOW() WHERE fi_record_id = %s", (url, fid))
+            ch.done()                                # 2026-12-04 change history (from test, QA fix M6)
             conn.commit()
             log(f"[SUGGEST] NOT OK: {fid} {label} {url}")
             return jsonify({"ok": True, "action": "notok"})
@@ -2945,6 +2949,7 @@ def ct_suggestion_route():
         if shop == "ff":
             link_sisters_for(cur, fid)            # Branded Perfume / Essenzi follow the French Fragrance link
         least_for(cur, fid)
+        ch.done()
         conn.commit()
         log(f"[SUGGEST] OK: {fid} {label} -> {name} | AED {price} | {stock}")
         return jsonify({"ok": True, "action": "ok", "name": name, "price": float(price) if price else None,
@@ -3031,12 +3036,14 @@ def shopify_set_prices(good, tag="PRICES"):
                 failed[fid] = res.get("error") or "Shopify error"
                 log(f"[{tag}] {i}/{len(good)} {fid}: NOT updated - {failed[fid]}")
                 continue
+            ch = audit.track(cur, "competitor_table", "fi_record_id", fid)  # QA FIX M6 ("automatic" without a person)
             cur.execute("UPDATE competitor_table SET uae_price = %s, uae_price_website = TRUE, updated_at = NOW() "
                         "WHERE fi_record_id = %s", (price, fid))
             least_for(cur, fid)
             cur.execute("SELECT to_regclass('item_master') IS NOT NULL")
             if cur.fetchone()[0]:
                 cur.execute("UPDATE item_master SET uae_price = %s WHERE fi_record_id = %s", (price, fid))
+            ch.done(by=audit.who(f"automatic ({tag})"))
             conn.commit()
             done.append(fid)
             log(f"[{tag}] {i}/{len(good)} {fid}: Shopify + our database AED {price}")
@@ -3188,6 +3195,7 @@ def automate_save_route():
     cur = conn.cursor()
     try:
         cur.execute(AUTO_CREATE)
+        audit_done = audit.track_many(cur, "brand_automation", "brand", auto + manual)   # QA FIX M6
         rows = [(b, True, user) for b in auto] + [(b, False, user) for b in manual]
         execute_values(cur, """INSERT INTO brand_automation (brand, auto, updated_by) VALUES %s
                                ON CONFLICT (brand) DO UPDATE SET auto = EXCLUDED.auto,
@@ -3198,6 +3206,7 @@ def automate_save_route():
         to_update = cur.fetchone()[0]
         import newdb                                         # 2026-12-03 (database v2): automatic brands in the new
         newdb.mirror_price_settings_safe(cur, "AUTOMATE")    # tables at once (does nothing while production is locked)
+        audit_done()                                         # 2026-12-04 change history (from test, QA fix M6)
         conn.commit()
     finally:
         cur.close()
@@ -3647,6 +3656,7 @@ def ct_update_price_route():
             return jsonify({"ok": False, "error": res.get("error")}), 502
         shopify_done = True
         log(f"[PRICE] Shopify updated: {fid} -> {res.get('answer')}")
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)     # QA FIX M6: change history
         # 2) Postgres: our price + least price / least priced website for the page
         cur.execute("UPDATE competitor_table SET uae_price = %s, uae_price_website = TRUE, updated_at = NOW() "
                     "WHERE fi_record_id = %s", (price, fid))
@@ -3661,6 +3671,7 @@ def ct_update_price_route():
             cur.execute("UPDATE item_master SET uae_price = %s, edited_fields = COALESCE(edited_fields, '{}'::jsonb) "
                         "|| jsonb_build_object('uae_price', %s::text) WHERE fi_record_id = %s",
                         (price, g.get("user") or "update price", fid))
+        ch.done()
         conn.commit()
     except Exception as ex:                          # always a readable answer (never the HTML error page)
         conn.rollback()
@@ -3715,6 +3726,7 @@ description_gen.init(connect=pg_conn,                           # 'Create produc
                      write_airtable=lambda fid, fields: airtable_update_fields(fid, fields, "DESC"))  # only if ALSO_WRITE_AIRTABLE
 shopify_create.init(connect=pg_conn)                           # 'Create in website' (shopify_create.py)
 run_history.init(connect=pg_conn)                              # Run history of the buttons (run_history.py)
+audit.init(connect=pg_conn)                                    # Change history page (audit.py, QA fix M6)
 item_create.init(connect=pg_conn)                              # Create a new item (item_create.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
