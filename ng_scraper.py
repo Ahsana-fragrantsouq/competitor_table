@@ -42,7 +42,7 @@ def db():
 
 def read_page(page, n):
     """Open one page of the product list in Chrome and return the products (list), or None on failure.
-    If SiteGround shows its bot check, Chrome solves it by itself - we just wait until the list appears."""
+    If SiteGround or Cloudflare shows its bot check, Chrome solves it by itself - we just wait until the list appears."""
     url = f"{aj.NG_API}?{aj.NG_CURRENCY}&per_page={aj.NG_PER_PAGE}&page={n}"       # AED prices
     for attempt in range(1, 4):
         try:
@@ -50,7 +50,18 @@ def read_page(page, n):
             if "sgcaptcha" in page.url:
                 log(f"[NG] page {n}: SiteGround check... waiting (solve it in Chrome if it asks)")
             page.wait_for_url(lambda u: "sgcaptcha" not in u, timeout=90000)
-            text = page.inner_text("body").strip()
+            # 2026-12-07 (user: "showing crossed price in competitor table for niche gallerie"): since 3 Nov the
+            # site is behind Cloudflare. Its "checking your browser" page came back instead of the list, so every
+            # download saved 0 products and the old 20 Oct prices stayed. Wait (up to 90 s) until the list appears.
+            text = ""
+            for _ in range(45):
+                text = page.inner_text("body").strip()
+                if text[:1] in ("[", "{"):
+                    break
+                time.sleep(2)
+            if text[:1] not in ("[", "{"):
+                raise ValueError(f"no product list - the page shows '{page.title()[:80]}' "
+                                 f"(Cloudflare check? open the link in the scraper Chrome)")
             data = json.loads(text)
             if isinstance(data, dict):                      # error message, e.g. page past the end
                 if data.get("code") in ("rest_invalid_param", "woocommerce_rest_invalid_page"):
@@ -76,6 +87,11 @@ def main():
             log(f"[CHROME] Could not connect to Chrome at {CDP_URL}: {ex}")
             log("[CHROME] Start Chrome first with the command at the top of this file.")
             return
+        # 2026-12-07: the site picks the currency by visitor country (India -> USD) and ignores ?currency=AED.
+        # Its currency plugin (WooCommerce Multi Currency) follows this cookie, so we ask for AED prices with it.
+        browser.contexts[0].add_cookies([
+            {"name": c, "value": "AED", "domain": "nichegallerie.com", "path": "/"}
+            for c in ("wmc_current_currency", "wmc_current_currency_old")])
         page = browser.contexts[0].new_page()
         log("[CHROME] Connected - opening nichegallerie.com first (passes the bot check once)")
         page.goto(aj.NG_SITE, wait_until="domcontentloaded", timeout=90000)
@@ -137,6 +153,10 @@ def main():
         log(f"[DONE] {saved} products saved in {(time.time() - started) / 60:.1f} min. "
             f"Now open /competitor/match-ng?secret=... on Render.")
         page.close()
+        if not saved:
+            # 2026-12-07: 0 products = the download failed. End with an error so daily_update.py shows ERROR,
+            # skips the matching and tries again the next working day (before, it said "finished" for 5 weeks).
+            raise SystemExit("[ERROR] 0 products saved - Niche Gallerie download failed")
 
 
 if __name__ == "__main__":
