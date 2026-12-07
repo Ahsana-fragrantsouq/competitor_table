@@ -85,18 +85,43 @@ def ng_conn():
 
 
 # ---------------------------------------------------------------- reading the API
+def ng_shown_price(price_html):
+    """The price a customer actually pays, read from the site's price text: for a sale it looks like
+    <del>AED 900</del> <ins>AED 650</ins> - we take the <ins> one (not crossed). Without a sale -> None."""
+    if not price_html:
+        return None
+    m = re.search(r"<ins[^>]*>(.*?)</ins>", price_html, re.S | re.I)
+    if not m:
+        return None
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", m.group(1)))
+    nums = re.findall(r"\d[\d,]*(?:\.\d+)?", text)
+    try:
+        return float(nums[-1].replace(",", "")) if nums else None
+    except ValueError:
+        return None
+
+
 def ng_item(p):
     """One WooCommerce product -> our catalog fields."""
     name = htmllib.unescape(re.sub(r"<[^>]+>", "", p.get("name") or "")).strip()
     prices = p.get("prices") or {}
     minor = int(prices.get("currency_minor_unit") or 0)          # 2 -> price "65000" means 650.00
-    raw = prices.get("price") or prices.get("sale_price") or prices.get("regular_price")
-    try:
-        price_inc = round(int(raw) / (10 ** minor), 2) if raw not in (None, "") else None
-    except ValueError:
-        price_inc = None
-    if not price_inc:
-        price_inc = None
+    # 2026-12-07 (user: "showing crossed price in competitor table for niche gallerie (instead of price its
+    # showing comparison price)"): for sale items the site's "price" field can still hold the old (crossed)
+    # price. So we take the LOWEST of: price, sale price, regular price and the green (not crossed) price the
+    # site shows in its price text ("price_html": crossed = <del>, real = <ins>).
+    found = []
+    for key in ("price", "sale_price", "regular_price"):
+        try:
+            v = int(prices.get(key)) / (10 ** minor) if prices.get(key) not in (None, "") else 0
+        except (TypeError, ValueError):
+            v = 0
+        if v > 0:
+            found.append(v)
+    shown = ng_shown_price(p.get("price_html"))
+    if shown and (not found or shown >= min(found) * 0.3):       # ignore a strange number from the text
+        found.append(shown)
+    price_inc = round(min(found), 2) if found else None
     # The site changes currency by visitor country (from India it answers in USD).
     # We ask for AED; if it still answers in USD, convert with the fixed AED peg (1 USD = 3.6725 AED).
     currency = (prices.get("currency_code") or "AED").upper()
