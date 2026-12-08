@@ -936,6 +936,13 @@ def match_one(fields, brand, brand_entries, by_barcode, trust_barcode=False):
         dlog(f"[method] {base} -> {e.get('title')!r}")
         return f"{base}(type {fi_type}->{e['type']})" if fi_type and e["type"] and fi_type != e["type"] else base
 
+    # QA FIX M2 (2026-12-01, user: "fix M2"): EDT (or Cologne) vs another type is a DIFFERENT product -> never
+    # LINKED by name, however good the name is (before, a perfect name 1.0 - 0.12 = 0.88 still beat 0.85).
+    # It can still come back as a SUGGESTION (OK / Not OK). EDP vs Parfum vs Extrait keep the -0.12 only: shops
+    # mix those words up for the same bottle. Barcode matches are not changed by this.
+    def type_blocks(e):
+        return bool(fi_type and e["type"] and fi_type != e["type"] and {fi_type, e["type"]} & {"edt", "edc"})
+
     scored = [(s, e) for e in brand_entries if (s := score(e)) is not None]
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[0][0] if scored else 0.0
@@ -956,6 +963,12 @@ def match_one(fields, brand, brand_entries, by_barcode, trust_barcode=False):
         return None, "no name tokens", 0.0, None
     if not scored:
         return None, "no candidate with same size/type/gender", 0.0, None
+    blocked = scored[0]                                  # best candidate overall (maybe another type)
+    scored = [(s, e) for s, e in scored if not type_blocks(e)]
+    if not scored:
+        log(f"[TYPE-BLOCK] {product_name} -> only '{blocked[1]['title']}' ({blocked[1]['type']} vs ours {fi_type}) "
+            f"-> not linked, suggestion only")
+        return None, f"type differs (best: {blocked[1]['title']})", blocked[0], blocked[1]
     best_score, best = scored[0]
     if best_score < MATCH_THRESHOLD:
         return None, f"low score (best: {best['title']})", best_score, best
@@ -2912,6 +2925,10 @@ def least_for(cur, fid):
 def ct_suggestion_route():
     """OK / Not OK buttons next to a suggestion link on /competitors.
     Body (JSON): {"fi_record_id": "recXXX", "shop": "samawa" | "ff" | "vp", "action": "ok" | "notok"}"""
+    # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
+    if g.get("role") != "admin":                             # same check as auth.is_admin()
+        log(f"[SUGGESTION] Refused: {g.get('user')} is not an admin")
+        return jsonify({"ok": False, "error": "Only admins can answer suggestions."}), 403
     body = request.get_json(silent=True) or {}
     fid, shop, action = str(body.get("fi_record_id") or ""), body.get("shop"), body.get("action")
     if shop not in SUGGESTION_SHOPS or action not in ("ok", "notok") or not fid.startswith(OWN_ID_PREFIXES):
@@ -3185,6 +3202,10 @@ def auto_apply(brands=None, reason=""):
 def automate_save_route():
     """'Update all' on /settings/automate. Body: {"auto": [brands ticked], "manual": [brands unticked]}.
     Saves the choice, then updates the newly automatic brands' prices in Airtable in the background."""
+    # QA FIX H1 (2026-12-01, user: "fix H1"): only admins may switch brands to automatic (it changes store prices).
+    if g.get("role") != "admin":                             # same check as auth.is_admin()
+        log(f"[AUTOMATE] Refused: {g.get('user')} is not an admin")
+        return jsonify({"ok": False, "error": "Only admins can change automatic brands."}), 403
     body = request.get_json(silent=True) or {}
     auto = [str(b).strip() for b in body.get("auto") or [] if str(b).strip()]
     manual = [str(b).strip() for b in body.get("manual") or [] if str(b).strip()]

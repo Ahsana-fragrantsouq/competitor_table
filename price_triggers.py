@@ -91,8 +91,11 @@ def has_limits(cur):
     The PC can run before the new app.py is deployed -> then LOP / MOP are simply not used."""
     global _limits_columns
     if _limits_columns is None:
+        # QA FIX C1 (2026-12-01, user: "fix C1"): count only the real table in "public". The new view
+        # pricing.competitor_table also has lop / mop, so the count became 4 and LOP / MOP were switched off.
         cur.execute("""SELECT COUNT(*) FROM information_schema.columns
-                       WHERE table_name = 'competitor_table' AND column_name IN ('lop', 'mop')""")
+                       WHERE table_schema = 'public' AND table_name = 'competitor_table'
+                         AND column_name IN ('lop', 'mop')""")
         _limits_columns = cur.fetchone()[0] == 2
         if not _limits_columns:
             log("[RECALC] competitor_table has no lop / mop columns yet (deploy app.py) -> LOP / MOP not used")

@@ -25,6 +25,7 @@ Used by:
 """
 
 from flask import Blueprint, request, jsonify, g
+from auth import is_admin                        # 2026-12-08 QA fix H2 / M1 from test: admins only
 import audit                                    # 2026-12-04 change history (from test, QA fix M6)
 
 from suggested_price import apply_lop_mop      # THE LOP / MOP rule (suggested_price.py SECTION 3)
@@ -145,6 +146,10 @@ def limits_save():
     body = request.get_json(silent=True) or {}
     fid = str(body.get("fi_record_id") or "").strip()
     user = g.get("user") or "unknown"
+    # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
+    if not is_admin():
+        log(f"[LIMITS] Refused: {user} is not an admin")
+        return jsonify({"ok": False, "error": "Only admins can change LOP / MOP."}), 403
     if not HOOKS:
         log("[LIMITS] init() was not called by app.py -> cannot save")
         return jsonify({"ok": False, "error": "LOP / MOP not ready (app.py did not call price_limits.init)"}), 500
