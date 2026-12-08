@@ -19,6 +19,7 @@ Where things are (change them here):
 """
 
 from flask import Blueprint, request, jsonify, g
+from auth import is_admin                        # 2026-12-08 QA fix H2 / M1 from test: admins only
 import audit                                    # 2026-12-04 change history (from test, QA fix M6)
 
 skip_bp = Blueprint("skip_auto", __name__)
@@ -95,6 +96,10 @@ def no_auto_save():
     fid = str(body.get("fi_record_id") or "").strip()
     on = body.get("no_auto") is True
     user = g.get("user") or "unknown"
+    # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
+    if not is_admin():
+        log(f"[SKIP-AUTO] Refused: {user} is not an admin")
+        return jsonify({"ok": False, "error": "Only admins can change Skip automatic price."}), 403
     if not HOOKS:
         log("[SKIP-AUTO] init() was not called by app.py -> cannot save")
         return jsonify({"ok": False, "error": "not ready (app.py did not call skip_auto.init)"}), 500

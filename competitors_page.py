@@ -2369,6 +2369,10 @@ def daily_info(cur):
 def daily_save():
     """Save RUN 1 brands per day (1 - 100)."""
     user = g.get("user") or "unknown"
+    # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
+    if not is_admin():
+        print(f"[DAILY] Refused: {user} is not an admin", flush=True)
+        return redirect("/settings/automate")
     try:
         n = int(float(request.form.get("per_day") or ""))
     except ValueError:
