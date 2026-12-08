@@ -46,7 +46,8 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: settings
-ACTIONS = {"description": "Create product description", "website": "Create in website"}
+ACTIONS = {"description": "Create product description", "website": "Create in website",
+           "bundle": "Bundle: Create / Update in website"}            # bundle.py SECTION 9 (2026-12-07)
 KEEP_RUNS = 5000                       # older runs are deleted (keeps the table small)
 PER_PAGE = 50
 MAX_TEXT = 6000                        # long values (descriptions, API answers) are cut to this many characters
