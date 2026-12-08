@@ -58,6 +58,8 @@ Every other page or job is its own module with a Flask `Blueprint`, registered i
 - `SUGGEST_SQL` in `app.py`
 - the Postgres triggers in `db_triggers.py`
 
+**Run log:** `job_log.py` writes one row per run into `ops.job_runs` (design v2): RUN 1 (`run1_pc`), RUN 2 (`run2_shop`), match / price runs (`_ct_worker`) and automatic prices (`auto_price`). A row still `running` long after it started = the run stopped without finishing. Saving the log never stops a job.
+
 **Airtable:** off by default (`AIRTABLE` env, `in_airtable()`). Our product list is the `item_master` table, and prices, barcodes and stock go straight to Shopify.
 
 ## Database v2 (brought from test, started 3 Dec 2026)

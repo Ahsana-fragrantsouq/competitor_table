@@ -158,6 +158,7 @@ import shopify_create                              # 'Create in website' on Item
 import item_edit                                   # 'Update price' -> Shopify directly (item_edit.py SECTION 6)
 from shopify_create import web_bp                  # POST /item-master/create-in-website
 import run_history                                 # Run history of the Item Master buttons (run_history.py)
+import job_log                                     # 2026-12-08 run log of jobs -> ops.job_runs (job_log.py)
 import item_create                                 # Item Master -> Create a new item (item_create.py)
 from item_create import new_item_bp                # /item-master/new
 import brand_sku                                   # SKU Prefix + Next SKU number per brand (brand_sku.py)
@@ -2561,13 +2562,32 @@ def ct_update_least_job():
     return summary
 
 
-def _ct_worker(fn):
+# 2026-12-08 (user: "Build on production now", design: ops.job_runs): every match / price run is logged.
+# Label from _ct_start -> job name + shop: "CT-NG" -> match of shop ng, "CT-LEAST" -> update_least ...
+CT_JOBS = {"CT-LEAST": ("update_least", None), "CT-LOAD": ("load_fi", None), "CT-OUR": ("load_our_links", None),
+           "CT-MATCH": ("match", "samawa"), "CT-FF": ("match", "ff")}
+
+
+def _ct_job_name(label, fn):
+    """(job, shop_code) for the run log."""
+    if label in CT_JOBS:
+        return CT_JOBS[label]
+    if label and label.startswith("CT-"):
+        return "match", label[3:].lower()                 # CT-NG -> ("match", "ng")
+    return getattr(fn, "__name__", "job"), None            # e.g. ct_update_least_job after a discount change
+
+
+def _ct_worker(fn, label=None, trigger="system", started_by=None):
     """Background thread for step 1 / step 2. Always releases run_lock at the end, even after an error."""
+    job, shop = _ct_job_name(label, fn)
+    run = job_log.Job(job, trigger=trigger, shop_code=shop, started_by=started_by, connect=pg_conn)
     try:
         state["last_summary"] = fn()
+        run.finish("done", stats=state["last_summary"] if isinstance(state["last_summary"], dict) else None)
     except Exception as ex:
         log(f"[CT-ERROR] {ex}\n{traceback.format_exc()}")
         state["last_summary"] = {"error": str(ex)}
+        run.finish("error", error=str(ex))
     finally:
         run_lock.release()
 
@@ -2654,7 +2674,10 @@ def _ct_start(fn, label):
     if not run_lock.acquire(blocking=False):
         return jsonify({"error": "a run is already in progress"}), 409
     log(f"[{label}] Started")
-    threading.Thread(target=_ct_worker, args=(fn,), daemon=True).start()
+    # run log: started by a logged-in person (manual) or by a link with the secret (PC Run 1 / Render: system)
+    who = g.get("user")
+    threading.Thread(target=_ct_worker, args=(fn, label, "manual" if who else "system", who or "secret link"),
+                     daemon=True).start()
     return jsonify({"started": True, "step": label, "check_status": "/samawa/status"}), 202
 
 
@@ -2667,7 +2690,8 @@ def recalc_after_discount_change():
         log("[DISCOUNT] A run is in progress -> it will use the new rate when it reaches the price step")
         return False
     log("[DISCOUNT] New rate saved -> recalculating all suggested prices in the background")
-    threading.Thread(target=_ct_worker, args=(ct_update_least_job,), daemon=True).start()
+    threading.Thread(target=_ct_worker, args=(ct_update_least_job, "CT-LEAST", "manual", "discount rate saved"),
+                     daemon=True).start()
     return True
 
 
@@ -2758,7 +2782,8 @@ def run2_retry_route():
                 return
             log(f"[RUN2-RETRY] {label}: started by {user}")
             mark(state, "running")
-            res = du.run2_shop(state, key)                   # download -> new products -> matching (writes the state)
+            res = du.run2_shop(state, key, trigger="manual", started_by=user)   # download -> new products -> matching
+                                                                               # (writes the state; logged in ops.job_runs)
             res["done_on"] = du.india_now().date().isoformat()
             state.setdefault("weekly_results", {})[label] = res
             du.write_state(state)
@@ -3166,6 +3191,18 @@ def auto_brands(cur):
 
 
 def auto_apply(brands=None, reason=""):
+    """Automatic prices (see _auto_apply below), logged as one run 'auto_price' in ops.job_runs
+    (2026-12-08, user: "Build on production now"). Some prices not sent -> run status 'partial'."""
+    with job_log.Job("auto_price", trigger="system", started_by=reason or None, connect=pg_conn,
+                     stats={"reason": reason, "brands_given": brands}) as run:
+        result = _auto_apply(brands, reason)
+        run.stats.update(result)
+        if result.get("failed"):
+            run.status = "partial"
+        return result
+
+
+def _auto_apply(brands=None, reason=""):
     """Set UAE Price = suggested price in Airtable for every product of the automatic brands
     (or only `brands`, when given) whose price is different. Products without a suggested price are skipped."""
     with auto_lock:                                    # never two automatic updates at the same time
