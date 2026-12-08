@@ -3238,12 +3238,31 @@ def automate_save_route():
     return jsonify({"ok": True, "auto": len(auto), "manual": len(manual), "to_update": to_update})
 
 
+# 2026-12-08 (user: "make Update price admin-only and respect LOP/MOP"): the 'Update price' button and the
+# 'Update all' bar change the LIVE price on fragrantsouq.com, so only admins may use them, and a price below the
+# product's LOP or above its MOP is refused (equal to LOP / MOP is allowed). Nothing is sent to Shopify when refused.
+def price_outside_limits(cur, fid, price):
+    """Plain-English reason when `price` is below the product's LOP or above its MOP, else None.
+    Empty LOP / MOP = no limit (same rule as suggested_price.apply_lop_mop)."""
+    cur.execute("SELECT lop, mop FROM competitor_table WHERE fi_record_id = %s", (fid,))
+    lop, mop = cur.fetchone() or (None, None)
+    if lop is not None and price < float(lop):
+        return f"AED {price:g} is below the LOP (AED {float(lop):g}) of this product. Change the LOP first if this price is right."
+    if mop is not None and price > float(mop):
+        return f"AED {price:g} is above the MOP (AED {float(mop):g}) of this product. Change the MOP first if this price is right."
+    return None
+
+
 @app.post("/competitor/update-prices")
 def ct_update_prices_route():
     """'Update all' bar on /competitors: set UAE Price in Airtable for SEVERAL products at once.
-    Body (JSON): {"items": [{"fi_record_id": "recXXX", "price": 79}, ...]}  (max 50 = one page)"""
+    Body (JSON): {"items": [{"fi_record_id": "recXXX", "price": 79}, ...]}  (max 50 = one page)
+    ADMINS ONLY; a product whose price is outside its LOP / MOP is skipped (listed in "refused")."""
+    if g.get("role") != "admin":                             # same check as auth.is_admin()
+        log(f"[PRICES] {g.get('user')} is not an admin -> bulk price update refused")
+        return jsonify({"ok": False, "error": "Only admins can update prices"}), 403
     items = (request.get_json(silent=True) or {}).get("items") or []
-    good, skipped = {}, []
+    good, skipped, refused = {}, [], {}
     for it in items[:50]:
         fid = str(it.get("fi_record_id") or "").strip()
         try:
@@ -3254,14 +3273,35 @@ def ct_update_prices_route():
             good[fid] = price
         else:
             skipped.append(fid)
+    if good:                                                 # LOP / MOP check before anything goes to Shopify
+        conn = pg_conn()
+        cur = conn.cursor()
+        try:
+            for fid in list(good):
+                why = price_outside_limits(cur, fid, good[fid])
+                if why:
+                    refused[fid] = why
+                    del good[fid]
+                    log(f"[PRICES] {fid}: refused - {why}")
+        finally:
+            cur.close()
+            conn.close()
     if not good:
-        return jsonify({"ok": False, "error": "No valid prices to update"}), 400
-    log(f"[PRICES] Bulk update requested for {len(good)} products ({len(skipped)} skipped)")
+        msg = (f"{len(refused)} product(s) are outside their LOP / MOP - nothing updated" if refused
+               else "No valid prices to update")
+        return jsonify({"ok": False, "error": msg, "refused": refused, "skipped": skipped}), 400
+    log(f"[PRICES] Bulk update by {g.get('user')} for {len(good)} products "
+        f"({len(skipped)} skipped, {len(refused)} outside LOP / MOP)")
 
     done, failed = airtable_set_prices(good, tag="PRICES")
-    log(f"[PRICES] Done: {len(done)} updated, {len(failed)} failed, {len(skipped)} skipped")
-    return jsonify({"ok": not failed, "updated": len(done), "failed": failed, "skipped": skipped,
-                    "error": (f"{len(failed)} not updated in Airtable" if failed else None)})
+    log(f"[PRICES] Done: {len(done)} updated, {len(failed)} failed, {len(skipped)} skipped, {len(refused)} refused")
+    problems = []
+    if failed:
+        problems.append(f"{len(failed)} not updated")
+    if refused:
+        problems.append(f"{len(refused)} outside their LOP / MOP, not updated")
+    return jsonify({"ok": not failed and not refused, "updated": len(done), "failed": failed, "skipped": skipped,
+                    "refused": refused, "error": (" | ".join(problems) or None)})
 
 
 # ============================================================ SECTION 16: our product pages (fragrantsouq.com) + remaining routes
@@ -3655,7 +3695,11 @@ def ct_update_price_route():
     """'Update price' button on /competitors: the new UAE price goes STRAIGHT INTO SHOPIFY (no Airtable):
     variant price + 'United Arab Emirates' price list (item_edit.shopify_set_uae_price), then our database:
     competitor_table.uae_price (+ uae_price_website -> Airtable load keeps it) + least price, item_master.uae_price.
-    Body (JSON): {"fi_record_id": "recXXXX", "price": 79}"""
+    Body (JSON): {"fi_record_id": "recXXXX", "price": 79}
+    ADMINS ONLY, and the price must be between the product's LOP and MOP (2026-12-08, see price_outside_limits)."""
+    if g.get("role") != "admin":                             # same check as auth.is_admin()
+        log(f"[PRICE] {g.get('user')} is not an admin -> Update price refused")
+        return jsonify({"ok": False, "error": "Only admins can update prices"}), 403
     body = request.get_json(silent=True) or {}
     fid = str(body.get("fi_record_id") or "").strip()
     try:
@@ -3669,6 +3713,12 @@ def ct_update_price_route():
     conn = pg_conn()
     cur = conn.cursor()
     shopify_done = False
+    why = price_outside_limits(cur, fid, price)              # LOP / MOP: refused BEFORE Shopify is touched
+    if why:
+        log(f"[PRICE] {fid}: refused - {why}")
+        cur.close()
+        conn.close()
+        return jsonify({"ok": False, "error": why}), 400
     try:
         # 1) Shopify first - nothing is saved here when Shopify did not take it
         res = item_edit.shopify_set_uae_price(conn, fid, price)

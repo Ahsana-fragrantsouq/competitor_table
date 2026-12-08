@@ -941,7 +941,8 @@ HTML = """
     msyncPoll("{{ src.key }}");                     // page opened while a sync runs -> show it
   </script>
   {% endif %}
-  {% if src.kind == 'competitor' and rows %}
+  {# 2026-12-08 (user: "make Update price admin-only and respect LOP/MOP"): tick boxes + Update all = admins only #}
+  {% if src.kind == 'competitor' and rows and admin %}
   <div class="pickallrow"><label class="pickall">Select all on this page <input type="checkbox" id="pickAll" onchange="pickAll(this.checked)"></label></div>
   {# bottom bar (like Amazon "Save all"): appears when 2 or more products are ticked #}
   <div class="bulkbar" id="bulkbar" hidden>
@@ -997,7 +998,7 @@ HTML = """
   <div class="card">
     <div class="title titlerow">
       <span>{{ r.name or r.code or '' }}</span>
-      <input type="checkbox" class="pick" data-fi="{{ r.fi }}" onchange="pickChanged()" title="Select"></div>
+      {% if admin %}<input type="checkbox" class="pick" data-fi="{{ r.fi }}" onchange="pickChanged()" title="Select">{% endif %}</div>
     <div class="code">{{ r.code or '' }}</div>
     <div class="meta">{% if r.brand %}Brand <b>{{ r.brand }}</b>{% endif %}{% if r.brand and r.sku %} · {% endif %}{% if r.sku %}SKU <b>{{ r.sku }}</b>{% endif %}{% if r.barcode and (r.brand or r.sku) %} · {% endif %}{% if r.barcode %}Barcode <b>{{ r.barcode }}</b>{% endif %}@@BC_BUTTON@@</div>
     {# Edit our barcode box (admins only): barcode_edit.py BC_HTML #}
@@ -1041,7 +1042,7 @@ HTML = """
         @@LIMITS_CARD@@
         {# right side of the box: Update price button, then Second least #}
         <div class="updcol">
-             <button type="button" class="upd-btn" onclick="updatePrice('{{ r.fi }}', this)">Update price</button></div>
+             {% if admin %}<button type="button" class="upd-btn" onclick="updatePrice('{{ r.fi }}', this)">Update price</button>{% endif %}</div>
         {% if r.next_comp %}
         {# we are the cheapest: the cheapest IN-STOCK competitor (closest to our price), at the right of the box #}
         <div class="second"><div class="plabel">Second least</div>
