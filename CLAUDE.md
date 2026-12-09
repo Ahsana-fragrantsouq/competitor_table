@@ -79,6 +79,7 @@ New tables are built **next to** the old ones, in 8 schemas: `ops`, `core`, `com
 | `NEWDB_PAGE_PRICES=on` | The Competitor table page reads new prices (view `pricing.competitor_table`). Set only after the step 5 comparison was checked |
 | `NEWDB_BUNDLES=on` | The Bundles page, and the connector's list_bundles, use `sales.bundles` (`bundle.use_new`) |
 | `NEWDB_SYNC=off` | Stops the 15-minute copy |
+| `NEWDB_AUTO_PRICE=on` | Automatic prices the design way: compare the suggested price (`pricing.v_suggested_price`) with our real UAE price and record every change in `pricing.price_decisions` (SECTION 15b of `app.py`). Check `/auto-price/test?secret=...` first, which only reads |
 
 **Steps.** Each has `/test` (does everything, then rolls back) and `/run`, plus `?secret=RUN_SECRET`:
 
