@@ -148,7 +148,10 @@ PC_LISTS = [
     ("on", "Ounass", "ounass_catalog", "on_scraper.py", "/competitor/match-on"),
     ("aj", "Al Injaz", "alinjaz_catalog", "aj_scraper.py", "/competitor/match-aj"),        # captcha on Render
     ("ng", "Niche Gallerie", "nichegallerie_catalog", "ng_scraper.py", "/competitor/match-ng"),  # captcha on Render
-    ("ep", "Emirates Pride", "emiratespride_catalog", "ep_scraper.py", "/competitor/match-ep"),   # UAE pages 404 on Render
+    # 2026-12-09 (user: "yes switch it off and keep old prices"): Emirates Pride OFF - since late Nov their UAE pages
+    # show a security check ("Just a moment..."), so no price can be read and every run failed. To switch it on again
+    # (only if their pages open normally again), put this line back:
+    # ("ep", "Emirates Pride", "emiratespride_catalog", "ep_scraper.py", "/competitor/match-ep"),   # UAE pages 404 on Render
     ("oe", "Oud Elite", "oudelite_catalog", "oe_scraper.py", "/competitor/match-oe"),   # Salla shop, HTTP 403 -> Chrome
     ("rf", "Reef Perfumes", "reefperfumes_catalog", "rf_scraper.py", "/competitor/match-rf"),  # Salla: API/sitemap = Saudi store -> Chrome
 ]

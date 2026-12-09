@@ -125,9 +125,15 @@ INSERT INTO emiratespride_catalog (variant_id, product_url, gtin, sku, brand, na
 VALUES %s
 ON CONFLICT (variant_id) DO UPDATE SET
     product_url = EXCLUDED.product_url, gtin = EXCLUDED.gtin, sku = EXCLUDED.sku, brand = EXCLUDED.brand,
-    name = EXCLUDED.name, product_type = EXCLUDED.product_type, price_inc_tax = EXCLUDED.price_inc_tax,
-    price = EXCLUDED.price, stock = EXCLUDED.stock, volume = EXCLUDED.volume, updated_at = NOW();
+    name = EXCLUDED.name, product_type = EXCLUDED.product_type,
+    price_inc_tax = COALESCE(EXCLUDED.price_inc_tax, emiratespride_catalog.price_inc_tax),
+    price = COALESCE(EXCLUDED.price, emiratespride_catalog.price), stock = EXCLUDED.stock, volume = EXCLUDED.volume,
+    updated_at = NOW();
 """
+# 2026-12-09 (user: "yes switch it off and keep old prices"): the list is saved WITHOUT price (the AED price comes
+# from the UAE pages afterwards). When those pages cannot be read (since late Nov their site shows a security
+# check), the list used to wipe every saved price. Now a missing price keeps the last good one; it still stops
+# counting by itself once it is too old (shop max age), so it can never push a wrong price.
 
 
 def ep_conn():

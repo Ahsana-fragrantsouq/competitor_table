@@ -192,6 +192,28 @@ def save(rows, complete):
 
 
 # ============================================================ SECTION 5: run
+READ_TRIES = 3                          # tries per section when the page reloads itself while being read
+
+
+def read_section(page, url, cat):
+    """Open one section page, wait until it has finished loading, then read it (API off -> product cards)."""
+    page.goto(url, wait_until="load", timeout=90000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=20000)  # redirects / late scripts done
+    except Exception:
+        pass                                                     # a busy page never goes quiet: read it anyway
+    page.wait_for_timeout(5000)
+    rows, ok = [], False
+    if USE_API:                                                  # off: the API is the Saudi store
+        try:
+            rows, ok = oe_api(page, cat)
+        except Exception as ex:
+            log(f"[OE-API] error {str(ex)[:200]}")
+    if not ok:
+        rows, ok = oe_cards(page)                                # UAE product cards (AED, ae.oudelite.com links)
+    return rows, ok
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--test", action="store_true", help="read + print only, save nothing")
@@ -202,16 +224,21 @@ def main():
         page = browser.contexts[0].new_page()
         for label, url, cat in SECTIONS:
             log(f"\n[OE] ===== {label}: {url}")
-            page.goto(url, wait_until="domcontentloaded", timeout=90000)
-            page.wait_for_timeout(5000)
             rows, ok = [], False
-            if USE_API:                                          # off: the API is the Saudi store
+            # 2026-12-09 (user: "check emirates pride and oud elite failure" -> "i want to fix both"): the shop page
+            # sometimes reloads itself while it is being read ("Execution context was destroyed ... navigation"),
+            # which stopped the whole read. Now: wait until the page has finished loading, and if it reloads
+            # anyway, open it again - up to READ_TRIES times - before giving up on this section.
+            for attempt in range(1, READ_TRIES + 1):
                 try:
-                    rows, ok = oe_api(page, cat)
+                    rows, ok = read_section(page, url, cat)
+                    break
                 except Exception as ex:
-                    log(f"[OE-API] error {str(ex)[:200]}")
-            if not ok:
-                rows, ok = oe_cards(page)                        # UAE product cards (AED, ae.oudelite.com links)
+                    first_line = (str(ex).splitlines() or [""])[0][:150]
+                    log(f"[OE] {label}: try {attempt}/{READ_TRIES} failed - {first_line}")
+                    rows, ok = [], False
+                    if attempt < READ_TRIES:
+                        page.wait_for_timeout(10000)             # give the page a moment, then open it again
             for r in rows[:3]:
                 log(f"[OE-TEST used] {r}")
             log(f"[OE] {label}: {len(rows)} products ({'OK' if ok else 'NOTHING READ'})")
