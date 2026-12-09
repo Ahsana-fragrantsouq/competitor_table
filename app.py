@@ -3271,7 +3271,7 @@ SELECT ct.fi_record_id, v.product_id, v.sku, v.product_name, b.name::text AS bra
   JOIN core.products p          ON p.id = v.product_id
   JOIN core.brands b            ON b.id = p.brand_id
   JOIN public.competitor_table ct ON ct.fi_record_id = p.legacy_id
- WHERE LOWER(b.name::text) = ANY(%s)
+ WHERE {brands}
    AND v.suggested_price > 0
    AND NOT v.no_auto AND NOT COALESCE(ct.no_auto, FALSE)      -- 'Skip automatic price' ticked -> left out
    AND v.our_price IS DISTINCT FROM v.suggested_price
@@ -3285,9 +3285,14 @@ def auto_v2_on():
     return (not AIRTABLE_ON) and not newdb.production_locked() and newdb.env_on("NEWDB_AUTO_PRICE")
 
 
-def auto_v2_rows(cur, wanted):
-    """Products of the brands `wanted` (lower case) that need a new price, as dicts. Reads only."""
-    cur.execute(AUTO_V2_SQL, (list(wanted),))
+def auto_v2_rows(cur, wanted=None):
+    """Products that need a new price, as dicts. Reads only.
+    wanted None = the brands on automatic in the new tables (core.brands.auto_price, as in the design; 2026-12-09,
+    user: "change to redesign way"); a list (lower case) = only those brands ('Update all' on Settings -> Automate)."""
+    if wanted is None:
+        cur.execute(AUTO_V2_SQL.format(brands="b.auto_price"))
+    else:
+        cur.execute(AUTO_V2_SQL.format(brands="LOWER(b.name::text) = ANY(%s)"), (list(wanted),))
     names = [d[0] for d in cur.description]
     return [dict(zip(names, r)) for r in cur.fetchall()]
 
@@ -3357,13 +3362,14 @@ def _auto_apply_v2(brands=None, reason=""):
     conn = pg_conn()
     cur = conn.cursor()
     try:
-        wanted = [b.lower() for b in brands] if brands is not None else auto_brands(cur)
-        rows = auto_v2_rows(cur, wanted) if wanted else []
+        wanted = [b.lower() for b in brands] if brands is not None else None
+        rows = auto_v2_rows(cur, wanted) if wanted is None or wanted else []
+        n_brands = len(wanted) if wanted is not None else auto_v2_brand_count(cur)
         conn.commit()
     finally:
         cur.close()
         conn.close()
-    log(f"[AUTO-V2] {reason}: {len(wanted)} automatic brands -> {len(rows)} products differ from the suggested price")
+    log(f"[AUTO-V2] {reason}: {n_brands} automatic brands -> {len(rows)} products differ from the suggested price")
     count = {"sent": 0, "failed": 0, "skipped": 0, "given_up": 0}
     for i, row in enumerate(rows, 1):
         try:
@@ -3371,7 +3377,7 @@ def _auto_apply_v2(brands=None, reason=""):
         except Exception as ex:                                 # one bad product never stops the others
             count["failed"] += 1
             log(f"[AUTO-V2] {row.get('sku')}: ERROR {str(ex)[:200]}")
-    result = {"brands": len(wanted), "products": len(rows), "updated": count["sent"], "failed": count["failed"],
+    result = {"brands": n_brands, "products": len(rows), "updated": count["sent"], "failed": count["failed"],
               "skipped_lop_mop": count["skipped"], "given_up": count["given_up"], "way": "v2"}
     log(f"[AUTO-V2 DONE] {reason}: {result}")
     return result
@@ -3387,8 +3393,8 @@ def auto_price_test_route():
     cur = conn.cursor()
     try:
         cur.execute("SET TRANSACTION READ ONLY")
-        wanted = auto_brands_readonly(cur)
-        rows = auto_v2_rows(cur, wanted) if wanted else []
+        rows = auto_v2_rows(cur)                                # brands on automatic in the new tables
+        n_brands = auto_v2_brand_count(cur)
     finally:
         conn.rollback()
         cur.close()
@@ -3410,7 +3416,7 @@ def auto_price_test_route():
     by_shop = {}
     for r in rows:
         by_shop[r["cheapest_shop"] or "-"] = by_shop.get(r["cheapest_shop"] or "-", 0) + 1
-    return jsonify({"ok": True, "switch_on": auto_v2_on(), "automatic_brands": len(wanted), "products": len(rows),
+    return jsonify({"ok": True, "switch_on": auto_v2_on(), "automatic_brands": n_brands, "products": len(rows),
                     "price_down": sum(1 for r in rows if r["our_price"] and r["suggested_price"] < r["our_price"]),
                     "price_up": sum(1 for r in rows if r["our_price"] and r["suggested_price"] > r["our_price"]),
                     "no_price_now": sum(1 for r in rows if not r["our_price"]),
@@ -3421,13 +3427,10 @@ def auto_price_test_route():
                                  for r in rows[:50]]})
 
 
-def auto_brands_readonly(cur):
-    """Automatic brands (lower case) WITHOUT 'CREATE TABLE IF NOT EXISTS' (for read-only checks)."""
-    cur.execute("SELECT to_regclass('brand_automation') IS NOT NULL")
-    if not cur.fetchone()[0]:
-        return []
-    cur.execute("SELECT LOWER(brand) FROM brand_automation WHERE auto")
-    return [r[0] for r in cur.fetchall()]
+def auto_v2_brand_count(cur):
+    """How many brands are on automatic in the new tables (core.brands.auto_price). Reads only."""
+    cur.execute("SELECT COUNT(*) FROM core.brands WHERE auto_price")
+    return cur.fetchone()[0]
 
 
 @app.post("/automate/save")
