@@ -103,6 +103,8 @@ Status for all steps: `/newdb/status`.
 
 Update price, automatic brands, the Shopify push and the triggers still use `public.competitor_table`.
 
+**Two histories (2026-12-09):** `/history` (`audit.py`, `ops.audit_log`) keeps changes made by people. Automatic pricing the v2 way keeps its own record in `pricing.price_decisions`, shown at `/price-history` (`price_history.py`). Trigger C (least / suggested price moves into `ops.audit_log`) is no longer installed, at the owner's choice.
+
 **Don't run `copy_to_test.py` after the v2 move.** It only knows the old `public` tables.
 
 ## Environment variables

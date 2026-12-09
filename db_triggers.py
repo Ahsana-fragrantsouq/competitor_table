@@ -235,13 +235,13 @@ def install(cur):
         return {"installed": False, "missing": sorted(missing)}
     cur.execute(recalc_sql())
     log("[DB-TRIGGERS] TRIGGER B on competitor_table: price / stock / LOP / MOP change -> least + suggested price")
-    cur.execute("SELECT to_regclass('ops.audit_log') IS NOT NULL")
-    if cur.fetchone()[0]:                                    # TRIGGER C only with the Change history table
-        cur.execute(audit_sql())
-        log("[DB-TRIGGERS] TRIGGER C on competitor_table: least / suggested price change -> Change history")
-    else:
-        cur.execute("DROP TRIGGER IF EXISTS audit_least_suggested ON competitor_table")
-        log("[DB-TRIGGERS] TRIGGER C not installed (no ops.audit_log in this database)")
+    # 2026-12-09 (user: "automatic changes record in another history option instead of audit log" -> chose
+    # "Stop writing" the least / suggested price lines): TRIGGER C is no longer installed and is removed where it
+    # is. It wrote tens of thousands of "automatic" lines a day into ops.audit_log. The Change history now keeps
+    # the changes made by people; prices really sent to Shopify by automatic pricing are kept in
+    # pricing.price_decisions (page /price-history). audit_sql() below is kept only for reference.
+    cur.execute("DROP TRIGGER IF EXISTS audit_least_suggested ON competitor_table")
+    log("[DB-TRIGGERS] TRIGGER C not installed (least / suggested price moves are no longer written to Change history)")
     done = []
     for prefix, table, link_col, price_cols, stock_col in SHOP_LISTS:
         cols = _columns(cur, table)
