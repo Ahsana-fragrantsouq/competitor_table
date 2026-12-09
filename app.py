@@ -158,12 +158,14 @@ import shopify_create                              # 'Create in website' on Item
 import item_edit                                   # 'Update price' -> Shopify directly (item_edit.py SECTION 6)
 from shopify_create import web_bp                  # POST /item-master/create-in-website
 import run_history                                 # Run history of the Item Master buttons (run_history.py)
+import job_log                                     # 2026-12-08 run log of jobs -> ops.job_runs (job_log.py)
 import item_create                                 # Item Master -> Create a new item (item_create.py)
 from item_create import new_item_bp                # /item-master/new
 import brand_sku                                   # SKU Prefix + Next SKU number per brand (brand_sku.py)
 from brand_sku import brand_sku_bp                 # GET /brand-sku/load?secret= (no page button)
 from run_history import history_bp                 # /item-master/history
 import audit                                       # QA FIX M6: change history -> ops.audit_log, page /history
+import price_history                               # 2026-12-09: automatic price history page /price-history
 from branded_perfume import branded_perfume_bp     # /branded-perfume/test, /load, /run, /status
 from essenzi import essenzi_bp                     # /essenzi/load, /essenzi/status
 from vperfumes import vperfumes_bp                 # /vperfumes/test, /vperfumes/run, /vperfumes/status
@@ -298,6 +300,7 @@ app.register_blueprint(desc_bp)                    # 'Create product description
 app.register_blueprint(web_bp)                     # 'Create in website' button (shopify_create.py)
 app.register_blueprint(history_bp)                 # Run history page of those buttons (run_history.py)
 app.register_blueprint(audit.audit_bp)             # Change history page /history (audit.py, QA fix M6)
+app.register_blueprint(price_history.price_history_bp)   # Automatic price history /price-history (price_history.py)
 app.register_blueprint(new_item_bp)                # Create a new item form (item_create.py)
 app.register_blueprint(brand_sku_bp)               # /brand-sku/load?secret= (brand_sku.py)
 app.register_blueprint(branded_perfume_bp)
@@ -2561,13 +2564,32 @@ def ct_update_least_job():
     return summary
 
 
-def _ct_worker(fn):
+# 2026-12-08 (user: "Build on production now", design: ops.job_runs): every match / price run is logged.
+# Label from _ct_start -> job name + shop: "CT-NG" -> match of shop ng, "CT-LEAST" -> update_least ...
+CT_JOBS = {"CT-LEAST": ("update_least", None), "CT-LOAD": ("load_fi", None), "CT-OUR": ("load_our_links", None),
+           "CT-MATCH": ("match", "samawa"), "CT-FF": ("match", "ff")}
+
+
+def _ct_job_name(label, fn):
+    """(job, shop_code) for the run log."""
+    if label in CT_JOBS:
+        return CT_JOBS[label]
+    if label and label.startswith("CT-"):
+        return "match", label[3:].lower()                 # CT-NG -> ("match", "ng")
+    return getattr(fn, "__name__", "job"), None            # e.g. ct_update_least_job after a discount change
+
+
+def _ct_worker(fn, label=None, trigger="system", started_by=None):
     """Background thread for step 1 / step 2. Always releases run_lock at the end, even after an error."""
+    job, shop = _ct_job_name(label, fn)
+    run = job_log.Job(job, trigger=trigger, shop_code=shop, started_by=started_by, connect=pg_conn)
     try:
         state["last_summary"] = fn()
+        run.finish("done", stats=state["last_summary"] if isinstance(state["last_summary"], dict) else None)
     except Exception as ex:
         log(f"[CT-ERROR] {ex}\n{traceback.format_exc()}")
         state["last_summary"] = {"error": str(ex)}
+        run.finish("error", error=str(ex))
     finally:
         run_lock.release()
 
@@ -2654,7 +2676,10 @@ def _ct_start(fn, label):
     if not run_lock.acquire(blocking=False):
         return jsonify({"error": "a run is already in progress"}), 409
     log(f"[{label}] Started")
-    threading.Thread(target=_ct_worker, args=(fn,), daemon=True).start()
+    # run log: started by a logged-in person (manual) or by a link with the secret (PC Run 1 / Render: system)
+    who = g.get("user")
+    threading.Thread(target=_ct_worker, args=(fn, label, "manual" if who else "system", who or "secret link"),
+                     daemon=True).start()
     return jsonify({"started": True, "step": label, "check_status": "/samawa/status"}), 202
 
 
@@ -2667,7 +2692,8 @@ def recalc_after_discount_change():
         log("[DISCOUNT] A run is in progress -> it will use the new rate when it reaches the price step")
         return False
     log("[DISCOUNT] New rate saved -> recalculating all suggested prices in the background")
-    threading.Thread(target=_ct_worker, args=(ct_update_least_job,), daemon=True).start()
+    threading.Thread(target=_ct_worker, args=(ct_update_least_job, "CT-LEAST", "manual", "discount rate saved"),
+                     daemon=True).start()
     return True
 
 
@@ -2758,7 +2784,8 @@ def run2_retry_route():
                 return
             log(f"[RUN2-RETRY] {label}: started by {user}")
             mark(state, "running")
-            res = du.run2_shop(state, key)                   # download -> new products -> matching (writes the state)
+            res = du.run2_shop(state, key, trigger="manual", started_by=user)   # download -> new products -> matching
+                                                                               # (writes the state; logged in ops.job_runs)
             res["done_on"] = du.india_now().date().isoformat()
             state.setdefault("weekly_results", {})[label] = res
             du.write_state(state)
@@ -3038,10 +3065,13 @@ def airtable_set_prices(good, tag="PRICES"):
     return done, failed
 
 
-def shopify_set_prices(good, tag="PRICES"):
+def shopify_set_prices(good, tag="PRICES", history=True):
     """AIRTABLE=off: UAE price of many products ({fi_record_id: price}) straight into SHOPIFY, one by one - exactly
     what the 'Update price' button does (item_edit.shopify_set_uae_price: variant price + UAE price list), then our
-    database: competitor_table + item_master UAE price, least / suggested price. Returns (done_ids, failed {id: error})."""
+    database: competitor_table + item_master UAE price, least / suggested price. Returns (done_ids, failed {id: error}).
+    history=False (2026-12-09, user: "automatic changes record in another history option instead of audit log"):
+    nothing goes into the Change history (ops.audit_log) - automatic pricing keeps its own record in
+    pricing.price_decisions (SECTION 15b, page /price-history)."""
     done, failed = [], {}
     for i, fid in enumerate(good, 1):
         price = round(float(good[fid]), 2)
@@ -3053,14 +3083,15 @@ def shopify_set_prices(good, tag="PRICES"):
                 failed[fid] = res.get("error") or "Shopify error"
                 log(f"[{tag}] {i}/{len(good)} {fid}: NOT updated - {failed[fid]}")
                 continue
-            ch = audit.track(cur, "competitor_table", "fi_record_id", fid)  # QA FIX M6 ("automatic" without a person)
+            ch = audit.track(cur, "competitor_table", "fi_record_id", fid) if history else None  # QA FIX M6
             cur.execute("UPDATE competitor_table SET uae_price = %s, uae_price_website = TRUE, updated_at = NOW() "
                         "WHERE fi_record_id = %s", (price, fid))
             least_for(cur, fid)
             cur.execute("SELECT to_regclass('item_master') IS NOT NULL")
             if cur.fetchone()[0]:
                 cur.execute("UPDATE item_master SET uae_price = %s WHERE fi_record_id = %s", (price, fid))
-            ch.done(by=audit.who(f"automatic ({tag})"))
+            if ch:
+                ch.done(by=audit.who(f"automatic ({tag})"))
             conn.commit()
             done.append(fid)
             log(f"[{tag}] {i}/{len(good)} {fid}: Shopify + our database AED {price}")
@@ -3166,9 +3197,23 @@ def auto_brands(cur):
 
 
 def auto_apply(brands=None, reason=""):
+    """Automatic prices (see _auto_apply below), logged as one run 'auto_price' in ops.job_runs
+    (2026-12-08, user: "Build on production now"). Some prices not sent -> run status 'partial'."""
+    with job_log.Job("auto_price", trigger="system", started_by=reason or None, connect=pg_conn,
+                     stats={"reason": reason, "brands_given": brands}) as run:
+        result = _auto_apply(brands, reason)
+        run.stats.update(result)
+        if result.get("failed"):
+            run.status = "partial"
+        return result
+
+
+def _auto_apply(brands=None, reason=""):
     """Set UAE Price = suggested price in Airtable for every product of the automatic brands
     (or only `brands`, when given) whose price is different. Products without a suggested price are skipped."""
     with auto_lock:                                    # never two automatic updates at the same time
+        if auto_v2_on():                               # 2026-12-09: the Database v2 way (see SECTION 15b below)
+            return _auto_apply_v2(brands, reason)
         conn = pg_conn()
         cur = conn.cursor()
         try:
@@ -3198,6 +3243,196 @@ def auto_apply(brands=None, reason=""):
         return result
 
 
+# ============================================================ SECTION 15b: automatic prices the Database v2 way
+# 2026-12-09 (user: "do as in redesign file"). The problem it solves: since 24 Nov automatic pricing compared the
+# suggested price with auto_sent_price (the price it REMEMBERS sending), not with the real Shopify price. That column
+# was filled for every product on 24 Nov without the prices being sent, so ~740 products looked "done" and were
+# never changed, and products sent since then were sent again on every run (Shopify sending never filled it).
+# The design ("FragrantSouq Platform Database v2 - Design", 25 Nov 2026) replaces auto_sent_price with
+# pricing.price_decisions: every price change is one row (old price, new price, cheapest competitor, discount,
+# cost, LOP, MOP, reason, status, Shopify result, retries). This section does exactly that:
+#   1. products of the automatic brands whose suggested price (pricing.v_suggested_price = the same price the
+#      Competitor table page shows: stale shop prices, e.g. Niche Gallerie, do not count) is different from our
+#      CURRENT UAE price (core.product_listings, web_uae = the Shopify price);
+#   2. one decision row per product, status 'pending' (an older unfinished row of that product -> 'superseded');
+#   3. sent to Shopify like the 'Update price' button (shopify_set_prices) -> 'sent', or 'failed' + the error;
+#      outside LOP / MOP -> 'skipped' (never sent). The same price failing again uses the SAME row (attempts + 1)
+#      and after AUTO_V2_MAX_ATTEMPTS tries it is left alone (no Shopify call every run for a missing product).
+# SWITCH: on only when Render -> Environment has NEWDB_AUTO_PRICE=on (and Airtable is off). Without it nothing
+# changes: the old way above keeps running. Before switching it on, /auto-price/test?secret=RUN_SECRET lists what
+# the first run would send (reads only, changes nothing).
+AUTO_V2_MAX_ATTEMPTS = 3
+
+AUTO_V2_SQL = """
+SELECT ct.fi_record_id, v.product_id, v.sku, v.product_name, b.name::text AS brand,
+       v.our_price, v.suggested_price, v.cheapest_price, v.cheapest_shop, v.cheapest_listing_id,
+       v.discount_pct, v.unit_cost, v.lop_effective, v.mop
+  FROM pricing.v_suggested_price v
+  JOIN core.products p          ON p.id = v.product_id
+  JOIN core.brands b            ON b.id = p.brand_id
+  JOIN public.competitor_table ct ON ct.fi_record_id = p.legacy_id
+ WHERE {brands}
+   AND v.suggested_price > 0
+   AND NOT v.no_auto AND NOT COALESCE(ct.no_auto, FALSE)      -- 'Skip automatic price' ticked -> left out
+   AND v.our_price IS DISTINCT FROM v.suggested_price
+ ORDER BY v.sku
+"""
+
+
+def auto_v2_on():
+    """True = automatic prices go the Database v2 way (NEWDB_AUTO_PRICE=on in Render, Airtable off)."""
+    import newdb
+    return (not AIRTABLE_ON) and not newdb.production_locked() and newdb.env_on("NEWDB_AUTO_PRICE")
+
+
+def auto_v2_rows(cur, wanted=None):
+    """Products that need a new price, as dicts. Reads only.
+    wanted None = the brands on automatic in the new tables (core.brands.auto_price, as in the design; 2026-12-09,
+    user: "change to redesign way"); a list (lower case) = only those brands ('Update all' on Settings -> Automate)."""
+    if wanted is None:
+        cur.execute(AUTO_V2_SQL.format(brands="b.auto_price"))
+    else:
+        cur.execute(AUTO_V2_SQL.format(brands="LOWER(b.name::text) = ANY(%s)"), (list(wanted),))
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r)) for r in cur.fetchall()]
+
+
+def _auto_v2_one(row, reason):
+    """Decision row + Shopify for ONE product. Returns 'sent', 'failed', 'skipped' or 'given_up'."""
+    fid, pid, price = row["fi_record_id"], row["product_id"], row["suggested_price"]
+    conn = pg_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""SELECT id, new_price, status, attempts FROM pricing.price_decisions
+                        WHERE product_id = %s ORDER BY created_at DESC, id DESC LIMIT 1""", (pid,))
+        last = cur.fetchone()
+        same = last is not None and last[1] == price
+        refused = price_outside_limits(cur, fid, float(price))  # LOP / MOP of the old table too (2026-12-08 rule)
+        if same and last[2] == "skipped" and refused:           # already recorded as outside LOP / MOP
+            conn.commit()                                       # (LOP / MOP changed since -> a new row below)
+            return "skipped"
+        if same and last[2] in ("pending", "failed"):
+            if last[3] >= AUTO_V2_MAX_ATTEMPTS:                 # tried enough times: wait for a person
+                conn.commit()
+                return "given_up"
+            did = last[0]                                       # retry: same row, attempts + 1
+        else:
+            cur.execute("""UPDATE pricing.price_decisions SET status = 'superseded'
+                            WHERE product_id = %s AND status IN ('pending', 'failed')""", (pid,))
+            cur.execute("""INSERT INTO pricing.price_decisions
+                               (product_id, channel_code, old_price, new_price, cheapest_listing_id, cheapest_price,
+                                discount_pct, unit_cost, lop, mop, reason, status, target, created_by)
+                           VALUES (%s, 'web_uae', %s, %s, %s, %s, %s, %s, %s, %s, 'auto', 'pending', 'shopify', %s)
+                           RETURNING id""",
+                        (pid, row["our_price"], price, row["cheapest_listing_id"], row["cheapest_price"],
+                         row["discount_pct"], row["unit_cost"], row["lop_effective"], row["mop"],
+                         f"automatic ({reason})"[:200]))
+            did = cur.fetchone()[0]
+        if refused:
+            cur.execute("""UPDATE pricing.price_decisions SET status = 'skipped', skip_reason = %s
+                            WHERE id = %s""", (refused[:300], did))
+            conn.commit()
+            log(f"[AUTO-V2] {row['sku']}: not sent - {refused}")
+            return "skipped"
+        conn.commit()                                           # 'pending' is saved before Shopify is asked
+    finally:
+        cur.close()
+        conn.close()
+
+    done, failed = shopify_set_prices({fid: float(price)}, tag="AUTO", history=False)   # recorded here instead
+    ok = fid in done
+    conn = pg_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""UPDATE pricing.price_decisions
+                          SET attempts = attempts + 1, status = %s, error = %s,
+                              sent_at = CASE WHEN %s = 'sent' THEN now() ELSE sent_at END
+                        WHERE id = %s""",
+                    ("sent" if ok else "failed", None if ok else str(failed.get(fid))[:300],
+                     "sent" if ok else "failed", did))
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    return "sent" if ok else "failed"
+
+
+def _auto_apply_v2(brands=None, reason=""):
+    """Automatic prices the Database v2 way (SECTION 15b). Called by _auto_apply under auto_lock."""
+    conn = pg_conn()
+    cur = conn.cursor()
+    try:
+        wanted = [b.lower() for b in brands] if brands is not None else None
+        rows = auto_v2_rows(cur, wanted) if wanted is None or wanted else []
+        n_brands = len(wanted) if wanted is not None else auto_v2_brand_count(cur)
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    log(f"[AUTO-V2] {reason}: {n_brands} automatic brands -> {len(rows)} products differ from the suggested price")
+    count = {"sent": 0, "failed": 0, "skipped": 0, "given_up": 0}
+    for i, row in enumerate(rows, 1):
+        try:
+            count[_auto_v2_one(row, reason)] += 1
+        except Exception as ex:                                 # one bad product never stops the others
+            count["failed"] += 1
+            log(f"[AUTO-V2] {row.get('sku')}: ERROR {str(ex)[:200]}")
+    result = {"brands": n_brands, "products": len(rows), "updated": count["sent"], "failed": count["failed"],
+              "skipped_lop_mop": count["skipped"], "given_up": count["given_up"], "way": "v2"}
+    log(f"[AUTO-V2 DONE] {reason}: {result}")
+    return result
+
+
+@app.get("/auto-price/test")
+def auto_price_test_route():
+    """READS ONLY: what the next automatic run would send the Database v2 way, switch on or off.
+    ?secret=RUN_SECRET (or logged in as admin), optional &format=csv (a file for the team to check)."""
+    if g.get("role") != "admin" and RUN_SECRET and request.args.get("secret") != RUN_SECRET:
+        return jsonify({"ok": False, "error": "wrong secret"}), 403
+    conn = pg_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SET TRANSACTION READ ONLY")
+        rows = auto_v2_rows(cur)                                # brands on automatic in the new tables
+        n_brands = auto_v2_brand_count(cur)
+    finally:
+        conn.rollback()
+        cur.close()
+        conn.close()
+    for r in rows:
+        old, new = r["our_price"], r["suggested_price"]
+        r["change_pct"] = round(float((new - old) / old * 100), 1) if old else None
+    if request.args.get("format") == "csv":
+        import csv, io
+        cols = ["sku", "product_name", "brand", "our_price", "suggested_price", "change_pct", "cheapest_shop",
+                "cheapest_price", "lop_effective", "mop"]
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([r[c] for c in cols])
+        return out.getvalue(), 200, {"Content-Type": "text/csv; charset=utf-8",
+                                     "Content-Disposition": "attachment; filename=auto_price_test.csv"}
+    by_shop = {}
+    for r in rows:
+        by_shop[r["cheapest_shop"] or "-"] = by_shop.get(r["cheapest_shop"] or "-", 0) + 1
+    return jsonify({"ok": True, "switch_on": auto_v2_on(), "automatic_brands": n_brands, "products": len(rows),
+                    "price_down": sum(1 for r in rows if r["our_price"] and r["suggested_price"] < r["our_price"]),
+                    "price_up": sum(1 for r in rows if r["our_price"] and r["suggested_price"] > r["our_price"]),
+                    "no_price_now": sum(1 for r in rows if not r["our_price"]),
+                    "change_over_20_pct": sum(1 for r in rows if r["change_pct"] is not None and abs(r["change_pct"]) > 20),
+                    "by_cheapest_shop": dict(sorted(by_shop.items(), key=lambda kv: -kv[1])),
+                    "first_50": [{k: (float(v) if isinstance(v, Decimal) else v) for k, v in r.items()
+                                  if k in ("sku", "our_price", "suggested_price", "change_pct", "cheapest_shop")}
+                                 for r in rows[:50]]})
+
+
+def auto_v2_brand_count(cur):
+    """How many brands are on automatic in the new tables (core.brands.auto_price). Reads only."""
+    cur.execute("SELECT COUNT(*) FROM core.brands WHERE auto_price")
+    return cur.fetchone()[0]
+
+
 @app.post("/automate/save")
 def automate_save_route():
     """'Update all' on /settings/automate. Body: {"auto": [brands ticked], "manual": [brands unticked]}.
@@ -3221,10 +3456,13 @@ def automate_save_route():
         execute_values(cur, """INSERT INTO brand_automation (brand, auto, updated_by) VALUES %s
                                ON CONFLICT (brand) DO UPDATE SET auto = EXCLUDED.auto,
                                    updated_by = EXCLUDED.updated_by, updated_at = NOW()""", rows)
-        cur.execute("""SELECT COUNT(*) FROM competitor_table WHERE LOWER(brand) = ANY(%s) AND suggested_price > 0
-                         AND auto_sent_price IS DISTINCT FROM suggested_price AND """ + skip_auto.NOT_SKIPPED_SQL,
-                    ([b.lower() for b in auto],))
-        to_update = cur.fetchone()[0]
+        if auto_v2_on():                                     # 2026-12-09: the Database v2 way (SECTION 15b)
+            to_update = len(auto_v2_rows(cur, [b.lower() for b in auto])) if auto else 0
+        else:
+            cur.execute("""SELECT COUNT(*) FROM competitor_table WHERE LOWER(brand) = ANY(%s) AND suggested_price > 0
+                             AND auto_sent_price IS DISTINCT FROM suggested_price AND """ + skip_auto.NOT_SKIPPED_SQL,
+                        ([b.lower() for b in auto],))
+            to_update = cur.fetchone()[0]
         import newdb                                         # 2026-12-03 (database v2): automatic brands in the new
         newdb.mirror_price_settings_safe(cur, "AUTOMATE")    # tables at once (does nothing while production is locked)
         audit_done()                                         # 2026-12-04 change history (from test, QA fix M6)
@@ -3798,6 +4036,7 @@ description_gen.init(connect=pg_conn,                           # 'Create produc
 shopify_create.init(connect=pg_conn)                           # 'Create in website' (shopify_create.py)
 run_history.init(connect=pg_conn)                              # Run history of the buttons (run_history.py)
 audit.init(connect=pg_conn)                                    # Change history page (audit.py, QA fix M6)
+price_history.init(connect=pg_conn)                            # Automatic price history page (price_history.py)
 item_create.init(connect=pg_conn)                              # Create a new item (item_create.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),

@@ -55,6 +55,13 @@ import psycopg2
 # TRIGGER 1 (price_triggers.py + suggested_price.py, same files as on Render - copy both next to this file):
 # a changed competitor price / stock recalculates that product's suggested price at once.
 # Missing files -> the run still works, prices are then recalculated only at the end (update-least).
+# 2026-12-08 (user: "Build on production now"): run log in ops.job_runs (job_log.py). Missing on the PC (only
+# daily_update.py copied) -> runs as before, just not logged.
+try:
+    import job_log
+except ImportError:
+    job_log = None
+
 try:
     import price_triggers
 except ImportError as _ex:
@@ -161,6 +168,9 @@ def log(*a):
     """Print + append to daily_update.log (the scheduled task has no window, so the file is the log)."""
     line = " ".join(str(x) for x in a)
     print(line, flush=True)
+    run = job_log.current() if job_log else None          # the run being logged in ops.job_runs (job_log.py)
+    if run is not None:
+        run.step(line)
     try:
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}\n")
@@ -195,6 +205,15 @@ def db():
             log(f"[DB] Connection failed (try {attempt}/{DB_TRIES}): {str(ex).strip()[:120]} "
                 f"-> internet / DNS problem? waiting {DB_WAIT}s and trying again")
             time.sleep(DB_WAIT)
+
+
+def _job_db():
+    """Connection for the run log only (job_log.py): ONE quick try, never the 10-minute wait of db(),
+    so a lost internet connection can never hold the run up because of the log."""
+    url = os.environ.get("FF_DATABASE_URL", "")
+    if not url or "..." in url:
+        raise RuntimeError("FF_DATABASE_URL is not set")
+    return psycopg2.connect(url, sslmode="require", connect_timeout=10)
 
 
 def read_setting(cur, k):
@@ -739,7 +758,21 @@ def keep_details(table, label):
         conn.close()
 
 
-def run2_shop(state, shop):
+def run2_shop(state, shop, trigger="schedule", started_by="RUN 2"):
+    """RUN 2 for ONE shop, logged as one run 'run2_shop' in ops.job_runs (job_log.py, 2026-12-08).
+    Download or match answered with an error -> run status 'error'. Retry button -> trigger 'manual'."""
+    if job_log is None:
+        return _run2_shop(state, shop)
+    with job_log.Job("run2_shop", trigger=trigger, shop_code=shop, started_by=started_by, connect=_job_db) as run:
+        res = _run2_shop(state, shop)
+        if isinstance(res, dict):
+            run.stats.update({k: v for k, v in res.items() if k != "match"})
+            if res.get("error") or (isinstance(res.get("match"), dict) and res["match"].get("error")):
+                run.status = "error"
+        return res
+
+
+def _run2_shop(state, shop):
     """RUN 2 for ONE shop: download its whole list on Render -> new products saved -> details of saved products put
     back (only price + stock change) -> matching on Render. Result saved in state["weekly_results"][label]
     (key name kept: the shop pages read it for "N new products added")."""
@@ -1391,5 +1424,17 @@ def main():
     log(f"[RUN] Finished {datetime.now():%H:%M}")
 
 
+def run1_logged():
+    """RUN 1 (this PC) logged as one run 'run1_pc' in ops.job_runs (2026-12-08, user: "Build on production now").
+    A run that stops half way (PC off, crash) stays 'running' there, so it can be seen.
+    Not logged: --test (nothing is saved) and --full-lists (RUN 2 logs each shop itself)."""
+    argv = sys.argv[1:]
+    if job_log is None or any(a in argv for a in ("--test", "--full-lists", "-h", "--help")):
+        return main()
+    with job_log.Job("run1_pc", trigger="manual" if argv else "schedule", started_by="PC (daily_update.py)",
+                     connect=_job_db, stats={"options": argv}):
+        return main()
+
+
 if __name__ == "__main__":
-    main()
+    run1_logged()

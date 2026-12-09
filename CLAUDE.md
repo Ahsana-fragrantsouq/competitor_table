@@ -58,6 +58,8 @@ Every other page or job is its own module with a Flask `Blueprint`, registered i
 - `SUGGEST_SQL` in `app.py`
 - the Postgres triggers in `db_triggers.py`
 
+**Run log:** `job_log.py` writes one row per run into `ops.job_runs` (design v2): RUN 1 (`run1_pc`), RUN 2 (`run2_shop`), match / price runs (`_ct_worker`) and automatic prices (`auto_price`). A row still `running` long after it started = the run stopped without finishing. Saving the log never stops a job.
+
 **Airtable:** off by default (`AIRTABLE` env, `in_airtable()`). Our product list is the `item_master` table, and prices, barcodes and stock go straight to Shopify.
 
 ## Database v2 (brought from test, started 3 Dec 2026)
@@ -77,6 +79,7 @@ New tables are built **next to** the old ones, in 8 schemas: `ops`, `core`, `com
 | `NEWDB_PAGE_PRICES=on` | The Competitor table page reads new prices (view `pricing.competitor_table`). Set only after the step 5 comparison was checked |
 | `NEWDB_BUNDLES=on` | The Bundles page, and the connector's list_bundles, use `sales.bundles` (`bundle.use_new`) |
 | `NEWDB_SYNC=off` | Stops the 15-minute copy |
+| `NEWDB_AUTO_PRICE=on` | Automatic prices the design way: compare the suggested price (`pricing.v_suggested_price`) with our real UAE price and record every change in `pricing.price_decisions` (SECTION 15b of `app.py`). Check `/auto-price/test?secret=...` first, which only reads |
 
 **Steps.** Each has `/test` (does everything, then rolls back) and `/run`, plus `?secret=RUN_SECRET`:
 
@@ -99,6 +102,8 @@ Status for all steps: `/newdb/status`.
 - Airtable → Item Master loading is off.
 
 Update price, automatic brands, the Shopify push and the triggers still use `public.competitor_table`.
+
+**Two histories (2026-12-09):** `/history` (`audit.py`, `ops.audit_log`) keeps changes made by people. Automatic pricing the v2 way keeps its own record in `pricing.price_decisions`, shown at `/price-history` (`price_history.py`). Trigger C (least / suggested price moves into `ops.audit_log`) is no longer installed, at the owner's choice.
 
 **Don't run `copy_to_test.py` after the v2 move.** It only knows the old `public` tables.
 
