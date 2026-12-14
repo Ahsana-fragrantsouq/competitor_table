@@ -27,8 +27,10 @@
     table { min-width: 1000px; }
   }
 </style>
+{% include 'extractor/_theme.html' %}
 </head>
 <body>
+{{ nav_html|safe if nav_html else '' }}
 
 <div class="top-bar">
   <div>

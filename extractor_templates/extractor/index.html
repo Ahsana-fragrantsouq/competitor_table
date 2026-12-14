@@ -64,8 +64,10 @@
     .itemsTable { min-width: 760px; }
   }
 </style>
+{% include 'extractor/_theme.html' %}
 </head>
 <body>
+{{ nav_html|safe if nav_html else '' }}
 
 <div class="top-bar">
   <a href="/logout" class="logout-link">Log out</a>
