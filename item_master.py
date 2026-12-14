@@ -66,7 +66,7 @@ import item_edit                            # 'Edit' button on each card (item_e
 import stock_edit                           # 'Edit' our stock -> Shopify (stock_edit.py)
 import shopify_prices                       # 'Load prices from Shopify' button (shopify_prices.py)
 import sort_option                         # 'Sort by' SKU / Brand / Perfume / Product name (sort_option.py)
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 item_master_bp = Blueprint("item_master", __name__)
 
@@ -718,7 +718,7 @@ def item_master_page():
                     params + [PER_PAGE, (page - 1) * PER_PAGE])
         rows = cur.fetchall()
         last = read_summary(cur)
-        if is_admin() and rows:                            # pick lists of the Edit boxes (item_edit.py)
+        if can("items.edit") and rows:                            # pick lists of the Edit boxes (item_edit.py)
             edit_opts = item_edit.load_options(cur)
     finally:
         conn.close()
@@ -727,7 +727,7 @@ def item_master_page():
     return render_template_string(
         IM_HTML, nav_html=competitors_page.render_nav("item", "im-list", counts), nav_css=competitors_page.NAV_CSS,
         rows=rows, total=total, q=q, page=page, pages=pages, shown=SHOWN, labels=LABELS, last=last, not_from_airtable=sorted(NOT_FROM_AIRTABLE),
-        running=_load_lock.locked(), admin=is_admin(), msg=request.args.get("msg"), edit_opts=edit_opts,
+        running=_load_lock.locked(), admin=can("items.edit"), msg=request.args.get("msg"), edit_opts=edit_opts,
         sorts=sorts, sort_fields=sort_option.SORT_FIELDS, sort_qs=sort_option.sort_qs(sorts))
 
 
@@ -735,9 +735,9 @@ def item_master_page():
 def item_master_edit():
     """Admin 'Edit' -> Save: changed fields -> item_master (+ brand / barcode -> competitor_table), Shopify (box
     ticked) and Airtable (item_edit.py SECTION 7, 2026-11-06)."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[ITEM-EDIT] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     fid = (body.get("fi_record_id") or "").strip()
     if not fid.startswith(("rec", "new")):            # rec = from Airtable, new = Create a new item
@@ -794,9 +794,9 @@ CREATE TABLE IF NOT EXISTS item_master_deleted (
 @item_master_bp.post("/item-master/delete")
 def item_master_delete():
     """Admin 'Delete' (in the Edit box): remove ONE product from item_master only."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[ITEM-DELETE] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     fid = ((request.get_json(silent=True) or {}).get("fi_record_id") or "").strip()
     if not fid.startswith(("rec", "new")):
         return jsonify({"ok": False, "error": "no product given"}), 400
@@ -832,6 +832,7 @@ def item_master_delete():
     log(f"[ITEM-DELETE] {g.get('user')} deleted {fid} ({row[0]} / {row[1]}) from Item Master + Competitor table "
         f"({ct_deleted} row) - Airtable / Shopify untouched")
     return jsonify({"ok": True})
+
 
 
 @item_master_bp.get("/item-master/load")

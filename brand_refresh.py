@@ -26,7 +26,7 @@ from datetime import datetime
 
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 refresh_bp = Blueprint("brand_refresh", __name__)
 
@@ -101,7 +101,7 @@ RF_TOP = """<button type="button" class="rf-all" onclick="rfStart(null, this)"
 RF_MSG = """<div class="rfmsg" id="rfmsg" hidden></div>"""
 
 # one per brand row (b = brand row), before the product count
-RF_ROW = """{% if admin %}<button type="button" class="rf-one" data-brand="{{ b.brand }}" onclick="rfStart(this.dataset.brand, this)"
+RF_ROW = """{% if can('items.edit') %}<button type="button" class="rf-one" data-brand="{{ b.brand }}" onclick="rfStart(this.dataset.brand, this)"
           title="Refresh {{ b.brand }}: its products in Item Master + competitor table (links, prices, stock)">&#x21bb;</button>{% endif %}"""
 
 RF_JS = """<script>
@@ -156,9 +156,9 @@ RF_JS = """<script>
 @refresh_bp.post("/brands/refresh")
 def refresh_start():
     """Body {"brand": "Afnan"} = one brand, {"brand": null} = ALL brands. Admins only."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[REFRESH] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     brand = ((request.get_json(silent=True) or {}).get("brand") or "").strip() or None
     if not _hooks["run_lock"].acquire(blocking=False):
         log(f"[REFRESH] {brand or 'ALL'} not started: another job is running")

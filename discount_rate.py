@@ -31,7 +31,7 @@ import os
 import psycopg2
 import psycopg2.extras
 from flask import Blueprint, request, render_template_string, g, redirect
-from auth import is_admin                        # 2026-12-08 QA fix H2 / M1 from test: admins only
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 import audit                                    # 2026-12-04 change history (from test, QA fix M6)
 
 discount_bp = Blueprint("discount_rate", __name__)
@@ -160,7 +160,7 @@ def discount_save():
     user = g.get("user") or "unknown"
     log(f"[DISCOUNT] {user} wants to save discount rate {raw!r}")
     # QA FIX H2 (2026-12-01, user: "fix H2"): only admins may change the discount rate (it changes every price).
-    if not is_admin():
+    if not can("settings.pricing"):
         log(f"[DISCOUNT] Refused: {user} is not an admin")
         return redirect(f"{PAGE_URL}?error=Only+admins+can+change+the+discount+rate.")
     # 5a. check the number
@@ -335,9 +335,9 @@ def brand_discount_save():
     raw = (request.form.get("rate") or "").strip().replace("%", "")
     picked = [b.strip() for b in request.form.getlist("brand") if b.strip()]
     user = g.get("user") or "unknown"
-    if not is_admin():                                     # QA FIX H2 (2026-12-01): admins only
+    if not can("settings.pricing"):                                     # QA FIX H2 (2026-12-01): admins only
         log(f"[DISCOUNT-BRAND] Refused: {user} is not an admin")
-        return _brand_done(error="Only admins can change brand discount rates.")
+        return _brand_done(error="Your role does not allow changing brand discount rates.")
     log(f"[DISCOUNT-BRAND] {user} wants {raw!r}% for {picked}")
     try:
         rate = round(float(raw), 2)
@@ -373,9 +373,9 @@ def brand_discount_remove():
     """Remove a brand's own % -> it uses the common rate again."""
     key = (request.form.get("brand_key") or "").strip()
     user = g.get("user") or "unknown"
-    if not is_admin():                                     # QA FIX H2 (2026-12-01): admins only
+    if not can("settings.pricing"):                                     # QA FIX H2 (2026-12-01): admins only
         log(f"[DISCOUNT-BRAND] Refused: {user} is not an admin")
-        return _brand_done(error="Only admins can change brand discount rates.")
+        return _brand_done(error="Your role does not allow changing brand discount rates.")
     conn = db_conn()
     cur = conn.cursor()
     try:

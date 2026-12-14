@@ -31,7 +31,7 @@ import traceback
 
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 shopify_prices_bp = Blueprint("shopify_prices", __name__)
 
@@ -299,8 +299,8 @@ def _secret_ok():
 @shopify_prices_bp.post("/item-master/shopify-prices")
 def sp_button():
     """'Load prices from Shopify' button (admins)."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("pricing.update"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     return _start(g.get("user") or "admin", force=request.args.get("force") == "1")
 
 
@@ -344,7 +344,7 @@ def init(connect):
 
 
 # ============================================================ SECTION 5: page parts (item_master.py)
-SP_BUTTON_HTML = """{% if admin %}
+SP_BUTTON_HTML = """{% if can('pricing.update') %}
   {# Load prices from Shopify (shopify_prices.py): 5 market prices + compare-at -> Item Master #}
   <button type="button" class="sp-btn" onclick="spLoad(this)">Load prices from Shopify</button>
   <span class="sp-msg" id="sp-msg"></span>

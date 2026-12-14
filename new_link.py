@@ -106,7 +106,7 @@ NL_CSS = """ /* Add new link (admins only, new_link.py): bottom right of a Compe
 
 # r = product row (competitors_page.py card); nl_shops = [(prefix, label)]
 NL_HTML = """    {# Add new link: admins only (new_link.py) - competitor product the matching did not find #}
-    {% if admin %}
+    {% if can('competitor.match') %}
     <div class="nl-wrap">
       <button type="button" class="nl-btn" onclick="nlOpen('{{ r.fi }}')">Add new link</button>
       <div class="nl-box" id="nl-{{ r.fi }}" hidden>
@@ -340,9 +340,9 @@ def new_link_save():
     """Body (JSON): {"fi_record_id": "rec...", "url": "https://...", "shop": "am" or "",
                      "manual": {"name": "...", "price": "123", "in_stock": true}  (only when the site cannot be read)}"""
     user = g.get("user") or "unknown"
-    if g.get("role") != "admin":
+    if not __import__("auth").can("competitor.match"):   # role management (2026-12-11): was "admins only"
         log(f"[NEW-LINK] {user} is not an admin -> refused")
-        return jsonify({"ok": False, "error": "Only admins can add links"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     fid, url = str(body.get("fi_record_id") or ""), str(body.get("url") or "").strip()
     if url.lower().startswith("http"):

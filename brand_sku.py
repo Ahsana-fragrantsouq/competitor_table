@@ -25,7 +25,7 @@ import time
 
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 
 brand_sku_bp = Blueprint("brand_sku", __name__)
@@ -279,8 +279,8 @@ def suggest_prefix(conn, name):
 @brand_sku_bp.get("/brand-sku/suggest-prefix")
 def brand_sku_suggest_prefix():
     """Item Master -> Brands -> Create new: ?brand=Afnan -> {"prefix": "AFN"} (a prefix that is not used yet)."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("items.edit"):                        # role management: same permission as "Create new" brand
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     name = request.args.get("brand", "")
     conn = _hooks["connect"]()
     try:
@@ -296,9 +296,9 @@ def brand_sku_suggest_prefix():
 @brand_sku_bp.post("/brand-sku/create")
 def brand_sku_create():
     """Item Master -> Brands -> Create new (admins). Body: {brand, sku_prefix}."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[BRAND-SKU] Create refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     conn = _hooks["connect"]()
     try:

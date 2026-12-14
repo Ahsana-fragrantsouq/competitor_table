@@ -35,7 +35,7 @@ from flask import Blueprint, request, render_template_string, redirect, g
 import competitors_page                     # menu bar (render_nav, NAV_CSS) + menu counts
 import item_master                          # IM_CREATE (table + columns)
 import brand_sku                            # SKU Prefix + Next SKU number per brand (brand_sku.py)
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 new_item_bp = Blueprint("item_create", __name__)
 
@@ -88,7 +88,7 @@ NEW_HTML = """<!doctype html><html><head><title>Create a new item - Item Master<
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
 {% if not admin %}
-<div class="noadmin">Only admins can create new items.</div>
+<div class="noadmin">Your role does not allow creating new items.</div>
 {% else %}
 <form class="card" id="newform" method="post" action="/item-master/new" autocomplete="off">
   <h2>New Perfume Entry</h2>
@@ -324,11 +324,11 @@ def _page(v=None, errors=None, status=200):
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         counts = competitors_page.tab_counts(cur)
         plain = conn.cursor()
-        opts = choices(plain) if is_admin() else {}
+        opts = choices(plain) if can("items.edit") else {}
     finally:
         conn.close()
     return render_template_string(NEW_HTML, nav_html=competitors_page.render_nav("item", "im-new", counts),
-                                  nav_css=competitors_page.NAV_CSS, admin=is_admin(), v=v or {}, errors=errors or [],
+                                  nav_css=competitors_page.NAV_CSS, admin=can("items.edit"), v=v or {}, errors=errors or [],
                                   brands=opts.get("brand", []), choices=opts, selects=SELECT_COLS), status
 
 
@@ -338,9 +338,9 @@ def new_item():
     if request.method == "GET":
         log(f"[NEW-ITEM] Form opened by {g.get('user')}")
         return _page()
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[NEW-ITEM] Refused: {g.get('user')} is not an admin")
-        return _page(errors=["Only admins can create new items"], status=403)
+        return _page(errors=["Your role does not allow creating new items"], status=403)
     conn = _conn()
     try:
         cur = conn.cursor()

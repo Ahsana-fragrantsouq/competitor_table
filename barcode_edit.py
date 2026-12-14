@@ -47,7 +47,7 @@ BC_CSS = """ /* Edit our barcode (admins only, barcode_edit.py) */
 
 # r = product row (inside the card, right after the Brand / SKU / Barcode line)
 BC_HTML = """    {# Edit our barcode: admins only (barcode_edit.py) - Airtable first, then this table #}
-    {% if admin %}
+    {% if can('items.edit') %}
     <div class="bc-box" id="bcbox-{{ r.fi }}" hidden>
       {# our barcode; when empty and all competitors show the same barcode -> that one (competitors_page.py
          add_link_barcodes, r.bc_suggest): check it, then Save, or change it first #}
@@ -61,7 +61,7 @@ BC_HTML = """    {# Edit our barcode: admins only (barcode_edit.py) - Airtable f
 """
 
 # the small "Edit" button next to "Barcode ..." in the card's meta line
-BC_BUTTON = """{% if admin %}<button type="button" class="bc-edit" onclick="openBarcode('{{ r.fi }}')">{{ 'Edit' if r.barcode else 'Add barcode' }}</button>{% endif %}"""
+BC_BUTTON = """{% if can('items.edit') %}<button type="button" class="bc-edit" onclick="openBarcode('{{ r.fi }}')">{{ 'Edit' if r.barcode else 'Add barcode' }}</button>{% endif %}"""
 
 BC_JS = """  // ---- Edit our barcode (admins only, barcode_edit.py): Airtable first, then the competitor table ----
   function openBarcode(fi) {
@@ -101,9 +101,9 @@ BC_JS = """  // ---- Edit our barcode (admins only, barcode_edit.py): Airtable f
 def barcode_save():
     """Body (JSON): {"fi_record_id": "recXXX", "barcode": "6085010092065"}"""
     user = g.get("user") or "unknown"
-    if g.get("role") != "admin":                       # same check as auth.is_admin()
+    if not __import__("auth").can("items.edit"):   # role management (2026-12-11): was "admins only"
         log(f"[BARCODE-EDIT] {user} is not an admin -> refused")
-        return jsonify({"ok": False, "error": "Only admins can edit the barcode"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     fid = str(body.get("fi_record_id") or "").strip()
     bc = re.sub(r"\s", "", str(body.get("barcode") or ""))

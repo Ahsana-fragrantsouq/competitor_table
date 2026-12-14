@@ -24,7 +24,7 @@ Where things are (change them here):
 
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 stock_sync_bp = Blueprint("stock_sync", __name__)
 
@@ -216,9 +216,9 @@ def diff_rows(cur, key, table):
 @stock_sync_bp.get(LIST_URL)
 def sync_list():
     """?shop=jz -> {"ok": true, "items": [...]} = our products whose stock differs from that Brands Store shop."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[STOCK-SYNC] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     import competitors_page as cp                    # shop list (SOURCES); imported here = no import loop
     key = (request.args.get("shop") or "").strip()
     src = cp.SOURCE_BY_KEY.get(key)

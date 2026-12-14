@@ -368,7 +368,7 @@ def _call(path, body, what):
     why = (f"website user '{MCP_USER}' does not exist - create it in Settings -> User management (role Admin)"
            if not u else f"website user '{MCP_USER}' is disabled - enable it in Settings -> User management"
            if not u.get("active") else f"website user '{MCP_USER}' has role '{u.get('role')}' - it must be Admin"
-           if u.get("role") != "admin" else None)
+           if u.get("role") not in ("admin", "main_admin") else None)   # roles (2026-12-14): Super admin = main_admin
     if why:
         log(f"[MCP-WRITE] {what} -> NOT done: {why}")
         return {"ok": False, "error": why, "done_as_user": MCP_USER}
