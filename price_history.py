@@ -124,8 +124,8 @@ def money(v):
 @price_history_bp.route("/price-history")
 def price_history_page():
     """Every automatic price change, newest first. Admins only. Reads only."""
-    if g.get("role") != "admin":
-        log(f"[PRICE-HISTORY] page refused: {g.get('user')} is not an admin")
+    if not __import__("auth").can("settings.pricing"):     # role management (2026-12-14): was role == "admin"
+        log(f"[PRICE-HISTORY] page refused: {g.get('user')} ({g.get('role')}) has no settings.pricing")
         return redirect("/competitors")
     import competitors_page                                  # here = no import loop
     q = (request.args.get("q") or "").strip()

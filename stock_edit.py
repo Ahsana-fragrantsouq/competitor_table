@@ -21,7 +21,7 @@ Where things are (change them here):
 
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 stock_bp = Blueprint("stock_edit", __name__)
 
@@ -56,8 +56,8 @@ def stock_html(fid, cls):
     return ("""{% if r.our_link %}
         {# stock NUMBER on our website (our_stock_qty: Shopify admin via load-our-links / Refresh, or set here) #}
         <div class=\"""" + cls + """\"><span id="stk-{{ FID }}">Stock {{ r.our_stock_qty if r.our_stock_qty is not none else '-' }}</span>
-        {%- if admin %}<button type="button" class="stk-edit" onclick="stockOpen('{{ FID }}')">Edit</button>{% endif %}</div>
-        {% if admin %}{# Edit our stock: Shopify first, then our database (stock_edit.py) #}
+        {%- if can('items.edit') %}<button type="button" class="stk-edit" onclick="stockOpen('{{ FID }}')">Edit</button>{% endif %}</div>
+        {% if can('items.edit') %}{# Edit our stock: Shopify first, then our database (stock_edit.py) #}
         <div class="stk-box" id="stkbox-{{ FID }}" hidden>
           <input type="number" min="0" step="1" inputmode="numeric" id="stkin-{{ FID }}"
                  value="{{ r.our_stock_qty if r.our_stock_qty is not none else '' }}" placeholder="Stock">
@@ -145,9 +145,9 @@ _hooks = {}                                          # filled by init() (SECTION
 @stock_bp.post(SAVE_URL)
 def stock_save():
     """Body (JSON): {"fi_record_id": "rec...", "qty": 7}. Shopify first; our database only when Shopify said OK."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[STOCK-EDIT] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     fid = str(body.get("fi_record_id") or "").strip()
     qty = body.get("qty")

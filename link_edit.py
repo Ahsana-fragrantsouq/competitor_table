@@ -96,7 +96,7 @@ EDIT_CSS = """ /* Edit link (admins only): small button under a competitor link 
 
 # r = product row, k = shop prefix, label = shop name (inside competitors_page.py shop_block)
 EDIT_HTML = """          {# Edit link: admins only (link_edit.py), every competitor #}
-          {% if admin %}
+          {% if can('competitor.match') %}
           <div class="bcode"><button type="button" class="lnk-edit" onclick="openLink('{{ k }}', '{{ r.fi }}')">Edit link</button></div>
           <div class="lnk-box" id="lnk-{{ k }}-{{ r.fi }}" hidden>
             <input type="url" id="lnkin-{{ k }}-{{ r.fi }}" value="{{ r[k ~ '_url'] or r[k ~ '_suggestion'] or '' }}"
@@ -184,7 +184,7 @@ SHOP_CSS = """ /* Remove link / Add link on the shop pages (admins only, link_ed
 """
 
 # r = competitor product row of a shop page; loop.index makes the ids unique on the page
-SHOP_HTML = """{% if admin and src.key in shop_lists and r.url %}
+SHOP_HTML = """{% if can('competitor.match') and src.key in shop_lists and r.url %}
     <div class="sl-wrap" id="sl-{{ loop.index }}" data-url="{{ r.url }}" data-shop="{{ src.key }}"
          data-q="{{ (r.brand or '') ~ ' ' ~ (r.name or '') }}">
       {% for p in r.linked or [] %}
@@ -275,9 +275,9 @@ SHOP_JS = """  // ---- Remove link / Add link on the shop pages (admins only, li
 def link_save():
     """Body (JSON): {"fi_record_id": "recXXX", "shop": "ff", "action": "save" | "remove", "url": "https://..."}"""
     user = g.get("user") or "unknown"
-    if g.get("role") != "admin":                       # same check as auth.is_admin()
+    if not __import__("auth").can("competitor.match"):   # role management (2026-12-11): was "admins only"
         log(f"[LINK-EDIT] {user} is not an admin -> refused")
-        return jsonify({"ok": False, "error": "Only admins can edit links"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     fid, shop = str(body.get("fi_record_id") or ""), body.get("shop")
     action, url = body.get("action"), str(body.get("url") or "").strip()
@@ -398,7 +398,7 @@ def set_link(cur, fid, shop, link, name, price, stock, user, recalc=True):
 def our_products():
     """Search box of "Add link": our products whose name / SKU / brand has ALL the typed words (max 15).
     has_link = it already has a link on this shop (Save would replace it)."""
-    if g.get("role") != "admin":
+    if not __import__("auth").can("competitor.match"):   # role management (2026-12-11): was "admins only"
         return jsonify({"items": []}), 403
     q, shop = (request.args.get("q") or "").strip(), request.args.get("shop")
     words = [w for w in q.split() if len(w) >= 1][:6]

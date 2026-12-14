@@ -30,7 +30,8 @@ import psycopg2
 import psycopg2.extras
 from urllib.parse import urlencode
 from flask import Blueprint, request, render_template_string, g, redirect
-from auth import list_users, is_admin, MIN_PASSWORD      # User management (users are saved by auth.py)
+import roles as roles_page                                 # Settings -> Role management (roles.py, 2026-12-11)
+from auth import list_users, list_roles, is_admin, can, MIN_PASSWORD      # User management (users are saved by auth.py)
 import discount_rate                                      # Settings -> Auto discount rate (own file: discount_rate.py)
 import price_limits                                       # LOP / MOP boxes on the product card (own file: price_limits.py)
 import link_edit                                          # 'Edit link' for admins on the cards (link_edit.py)
@@ -871,10 +872,10 @@ HTML = """
   {# new products saved by the last full list (daily_update.py) - "Show" lists only them #}
   {% if new_info %}<span class="newcount">{{ new_info.n }} new {{ 'product' if new_info.n == 1 else 'products' }} added{% if new_info.date %} ({{ new_info.date[8:10] }}-{{ new_info.date[5:7] }}){% endif %}{% if new_info.n and stock != 'new' %} &middot; <a href="?tab={{ src.key }}&stock=new">Show</a>{% endif %}</span>{% endif %}
   {# Sync the stock: Brands Store tabs, admins (stock_sync.py) #}
-  {% if admin and src.menu == 'brands' %}@@SYNC_BUTTON@@{% endif %}
+  {% if can('items.edit') and src.menu == 'brands' %}@@SYNC_BUTTON@@{% endif %}
   {# Manual sync (admins, every competitor / Brands Store tab, 2026-11-12): whole list of THIS shop now =
      same steps as the 07:00 Run 2 (app.py POST /settings/run2/retry {shop}). PC shops: only a note. #}
-  {% if admin and src.kind != 'competitor' %}
+  {% if can('competitor.match') and src.kind != 'competitor' %}
     {% if src.key in run2_keys %}
     <button type="button" class="msync-btn" id="msync-btn" data-shop="{{ src.key }}" data-label="{{ src.label }}"
             onclick="msyncStart(this)">Manual sync</button><span class="msync-msg" id="msync-msg"></span>
@@ -882,7 +883,7 @@ HTML = """
     <span class="msync-pc" title="This shop blocks the website server, so its list is read on the PC (daily_update.bat --ounass)">Synced from the PC</span>
     {% endif %}
   {% endif %}</p>
-  {% if admin and src.kind != 'competitor' and src.key in run2_keys %}
+  {% if can('competitor.match') and src.kind != 'competitor' and src.key in run2_keys %}
   <style>
    .msync-btn{background:transparent;color:#f2d675;border:1px solid #f2d675;border-radius:8px;padding:6px 13px;font-weight:700;
               cursor:pointer;font-size:13px;margin-left:8px}
@@ -1076,7 +1077,7 @@ HTML = """
       {% endif %}
     {% endfor %}
     {% if shown.n == 0 %}<div class="shop"><span class="gtin">{% if shown.out %}No competitor has this product in stock{% else %}No competitor has this product{% endif %}</span></div>{% endif %}
-    <div class="date">Updated {{ r.updated.strftime('%d %b, %H:%M') if r.updated else '' }}{% if admin %} · <a href="/history?record={{ r.fi|urlencode }}" target="_blank" style="color:inherit;text-decoration:underline" title="Who changed this product, when, old and new value">History</a>{% endif %}</div>
+    <div class="date">Updated {{ r.updated.strftime('%d %b, %H:%M') if r.updated else '' }}{% if can('items.edit') %} · <a href="/history?record={{ r.fi|urlencode }}" target="_blank" style="color:inherit;text-decoration:underline" title="Who changed this product, when, old and new value">History</a>{% endif %}</div>
     {# bottom row: "Show out of stock" (left, only when some are out of stock) + "Skip automatic price" (right) #}
     <div class="cardfoot">
     {% if shown.out %}
@@ -1636,7 +1637,7 @@ def competitors():
             if missing_sql:
                 print(f"[MISSING] {src['label']} page {page}: "
                       f"{sum(1 for r in rows if r['missing'])} of {len(rows)} are missing items", flush=True)
-            if (link_edit.SHOP_LINK_BUTTONS and src.get("kind") != "competitor" and missing_sql and is_admin()
+            if (link_edit.SHOP_LINK_BUTTONS and src.get("kind") != "competitor" and missing_sql and can("competitor.match")
                     and src["key"] in link_edit.SHOP_LISTS):
                 # which of OUR products each competitor product is linked to (Remove link / Add link, link_edit.py)
                 linked = link_edit.linked_products(cur, src["key"], {r["url"] for r in rows if r.get("url")})
@@ -1789,6 +1790,8 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
  .inl .pwwrap input{width:150px;padding-right:36px}
  .sbtn{background:none;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}
  .sbtn:hover{border-color:var(--muted)} .sbtn.red{color:#e0806c}
+ .rolesel{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
+@@ROLES_CSS@@
 @@RF_CSS@@
 {{ nav_css|safe }}
 </style></head><body><div class="page">
@@ -1864,7 +1867,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
               {% else %}<span class="gtin">due {{ s.due or '-' }}</span>{% endif %}</td>
           <td class="gtin">{% if s.status in ('error', 'incomplete') %}<span class="{{ 'errc' if s.status == 'error' else 'warnc' }}">{{ s.msg }}</span>
               {# "Run again" (admins, 2026-11-09): reruns ONLY this shop's Run 2 now -> the error is replaced by the new result #}
-              {% if admin %}<button type="button" class="r2retry" onclick="run2Retry('{{ s.label }}', this)">Run again</button>{% endif %}
+              {% if can('competitor.match') %}<button type="button" class="r2retry" onclick="run2Retry('{{ s.label }}', this)">Run again</button>{% endif %}
               {% elif s.status == 'done' %}{{ newlink(s) }}{% endif %}
               {# every shop's own timer (2026-11-09): competitors every 5 days, Brands Store every 15 #}
               {% if s.status != 'running' and s.date %} &middot; every {{ s.every }} days &middot; next {{ s.due }}{% endif %}</td></tr>
@@ -1899,7 +1902,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
 {# SKU Prefix + Next SKU number are NOT shown - they are only in the database (table brand_sku, brand_sku.py) #}
 {% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
 {# ---- Create new brand (admins): Brand name + SKU prefix -> POST /brand-sku/create (brand_sku.py checks both are new) ---- #}
-{% if admin %}
+{% if can('items.edit') %}
 {# Refresh all (brand_refresh.py) + Create new #}
 <div class="newbrand-bar">@@RF_TOP@@<button type="button" class="newbrand-btn" id="nbopen" onclick="nbOpen()">Create new</button></div>
 @@RF_MSG@@
@@ -2085,16 +2088,17 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
            title="2-30 characters: letters, numbers, . _ -">
     <span class="pwwrap"><input name="password" type="password" placeholder="Password" required minlength="{{ min_pw }}"
            autocomplete="new-password"><button type="button" class="eye" onclick="eye(this)" title="Show password">&#128065;</button></span>
-    <select name="role"><option value="user">User</option><option value="admin">Admin</option></select>
+    {# role management (2026-12-11): every role from Settings -> Role management (main admin is never given here) #}
+    <select name="role">{% for code, name in roles %}<option value="{{ code }}"{{ ' selected' if code == 'user' else '' }}>{{ name }}</option>{% endfor %}</select>
     <button type="submit">Add user</button>
   </div>
-  <p class="hint"><b>Admin</b> = everything + User management. <b>User</b> = everything except User management.</p>
+  <p class="hint">What each role may see and press is set on <a href="/settings/roles" style="color:var(--gold)">Role management</a>.</p>
 </form>
 <div class="ulist">
   {% for u in users %}
   <div class="urow2 {{ 'off' if not u.active else '' }}">
     <div class="uname"><b>{{ u.username }}</b>{% if u.username == me %} <span class="you">you</span>{% endif %}
-      {% if u.main %}<span class="role admin" title="Main admin - protected, cannot be changed by other users">Main admin</span>{% else %}<span class="role {{ u.role }}">{{ u.role|capitalize }}</span>{% endif %}{% if not u.active %} <span class="dis">Disabled</span>{% endif %}{% if u.locked %} <span class="dis" title="Too many wrong passwords. Change password or wait to unlock.">Locked {{ u.locked }} min</span>{% endif %}
+      {% if u.main %}<span class="role admin" title="Super admin - protected, cannot be changed by other users">Super admin</span>{% else %}<span class="role {{ 'admin' if u.role in ('admin', 'main_admin') else 'user' }}">{{ role_names.get(u.role, u.role|capitalize) }}</span>{% endif %}{% if not u.active %} <span class="dis">Disabled</span>{% endif %}{% if u.locked %} <span class="dis" title="Too many wrong passwords. Change password or wait to unlock.">Locked {{ u.locked }} min</span>{% endif %}
       <div class="umeta">{% if u.fixed %}Set in Render (USERS) - change it there
         {% else %}Added by {{ u.created_by or '-' }}{% if u.created_at %} on {{ u.created_at.strftime('%d %b %Y') }}{% endif %}
         · Last login {{ u.last_login.strftime('%d %b %Y, %H:%M') if u.last_login else 'never' }}{% endif %}</div>
@@ -2111,11 +2115,11 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
         <button type="submit" class="sbtn">Change</button>
       </form>
       {% if u.username != me %}
-      {# role: admin <-> user #}
+      {# role: pick any role (role management, 2026-12-11) #}
       <form method="post" action="/settings/users/{{ u.username|urlencode }}/role" class="inl"
             onsubmit="console.log('[USERS] Role of {{ u.username }} -> ' + this.role.value)">
-        <input type="hidden" name="role" value="{{ 'user' if u.role == 'admin' else 'admin' }}">
-        <button type="submit" class="sbtn">Make {{ 'user' if u.role == 'admin' else 'admin' }}</button>
+        <select name="role" class="rolesel">{% for code, name in roles %}<option value="{{ code }}"{{ ' selected' if code == u.role else '' }}>{{ name }}</option>{% endfor %}</select>
+        <button type="submit" class="sbtn">Set role</button>
       </form>
       {# disable / enable #}
       <form method="post" action="/settings/users/{{ u.username|urlencode }}/active" class="inl"
@@ -2144,6 +2148,10 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
   console.log("[USERS] Page: {{ users|length }} users");
 </script>
 {% endif %}
+{# ======== 8b2 Role management (box = roles.py ROLES_HTML, 2026-12-11) ======== #}
+{% elif option and option[0] == 'roles' %}
+<a class="back" href="/settings">&larr; All settings</a>
+{{ roles_box|safe }}
 {# ======== 8c Auto discount rate (box = discount_rate.py DISCOUNT_HTML) ======== #}
 {% elif option and option[0] == 'discount' %}
 {# Auto discount rate: the whole box comes from discount_rate.py (DISCOUNT_HTML) - change it there #}
@@ -2160,7 +2168,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
 {% endif %}
 </div></body></html>"""
 # Refresh buttons on the Brands page (part 8d) come from brand_refresh.py
-SETTINGS_HTML = (SETTINGS_HTML.replace("@@RF_CSS@@", brand_refresh.RF_CSS).replace("@@RF_TOP@@", brand_refresh.RF_TOP)
+SETTINGS_HTML = (SETTINGS_HTML.replace("@@ROLES_CSS@@", roles_page.ROLES_CSS).replace("@@RF_CSS@@", brand_refresh.RF_CSS).replace("@@RF_TOP@@", brand_refresh.RF_TOP)
                  .replace("@@RF_MSG@@", brand_refresh.RF_MSG).replace("@@RF_JS@@", brand_refresh.RF_JS)
                  .replace("@@RF_ROW@@", brand_refresh.RF_ROW))
 
@@ -2178,6 +2186,7 @@ def settings_page(key=None):
     counts, brands, auto_set = {}, [], set()
     discount_box = ""                                       # Auto discount rate box (only on /settings/discount)
     users = []
+    roles, roles_box = [], ""                               # User management role lists / Role management box
     daily = {}
     q = request.args.get("q", "").strip()
     try:
@@ -2190,6 +2199,9 @@ def settings_page(key=None):
             if option and option[0] == "users":
                 print(f"[USERS] User management opened by {g.get('user')} (admin: {is_admin()})", flush=True)
                 users = list_users() if is_admin() else []
+                roles = list_roles() if is_admin() else []
+            if option and option[0] == "roles":                   # Role management (roles.py, 2026-12-11)
+                roles_box = roles_page.render_box()
             if option and option[0] == "automate":
                 daily = daily_info(cur)                           # Daily competitor update box
                 daily["saved"] = request.args.get("daily_saved") == "1"
@@ -2227,7 +2239,8 @@ def settings_page(key=None):
     return render_template_string(SETTINGS_HTML, nav_html=nav_html,
                                   nav_css=NAV_CSS, option=option, options=SETTINGS_OPTIONS, brands=brands, q=q, auto_set=auto_set,
                                   discount_box=discount_box, error=request.args.get("error"),   # error = Users page messages
-                                  daily=daily, users=users, admin=is_admin(),
+                                  daily=daily, users=users, admin=is_admin(), roles=roles, roles_box=roles_box,
+                                  role_names={**dict(roles), "main_admin": "Super admin"},   # 2026-12-14, user: "instead of main admin change to super admin"
                                   shop_keys={x["label"]: x["key"] for x in SOURCES},   # "N new" links
                                   me=g.get("user"), msg=request.args.get("msg"),
                                   min_pw=MIN_PASSWORD, title=option[1] if option else "Settings")
@@ -2371,7 +2384,7 @@ def daily_save():
     """Save RUN 1 brands per day (1 - 100)."""
     user = g.get("user") or "unknown"
     # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
-    if not is_admin():
+    if not can("settings.pricing"):   # role management (2026-12-11): was "admins only"
         print(f"[DAILY] Refused: {user} is not an admin", flush=True)
         return redirect("/settings/automate")
     try:

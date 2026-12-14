@@ -41,7 +41,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import psycopg2.extras
 from flask import Blueprint, render_template_string, request, jsonify, g, redirect
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 bundle_bp = Blueprint("bundle", __name__)
 
@@ -413,8 +413,8 @@ def _save_bundle(bid):
     Prices / SKUs / names come from OUR database (not from the page). Every product must have stock in Shopify
     (>= its quantity), else nothing is saved and the answer lists the products that block it.
     bid None = INSERT a new bundle, else UPDATE bundle bid."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("bundles.edit"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     what = "Add" if bid is None else f"Edit #{bid}"
     lines = body.get("items") or []
@@ -637,7 +637,7 @@ FORM_HTML = PAGE_HEAD.replace("@@TITLE@@", "Create bundle") + r"""
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
 {% if not admin %}
-<div class="card"><p class="sub">Only admins can create or edit bundles. <a href="/bundle" style="color:var(--gold)">See the bundles</a></p></div>
+<div class="card"><p class="sub">Your role does not allow creating or editing bundles. <a href="/bundle" style="color:var(--gold)">See the bundles</a></p></div>
 {% else %}
 <div class="card">
   <h2>1. Products</h2>
@@ -1413,7 +1413,7 @@ def bundle_new():
     import shopify_create as sc
     nav_html, nav_css = _nav("bundle-new")
     log(f"[BUNDLE] {g.get('user')} opened Create bundle form")
-    return render_template_string(FORM_HTML, nav_html=nav_html, nav_css=nav_css, admin=is_admin(),
+    return render_template_string(FORM_HTML, nav_html=nav_html, nav_css=nav_css, admin=can("bundles.edit"),
                                   min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY, sku_join=SKU_JOIN,
                                   shop=sc.SHOP, edit=None, today=today_ae().isoformat())
 
@@ -1424,7 +1424,7 @@ def bundle_edit(bid):
     CURRENT price / stock from our database (a product no longer in Item Master keeps its saved values)."""
     import shopify_create as sc
     edit = None
-    if is_admin():
+    if can("bundles.edit"):
         conn = _hooks["connect"]()
         try:
             cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -1454,7 +1454,7 @@ def bundle_edit(bid):
                 "active_until": b["active_until"].isoformat() if b.get("active_until") else ""}
     nav_html, nav_css = _nav("bundle-list")
     log(f"[BUNDLE] {g.get('user')} opened Edit #{bid}")
-    return render_template_string(FORM_HTML, nav_html=nav_html, nav_css=nav_css, admin=is_admin(),
+    return render_template_string(FORM_HTML, nav_html=nav_html, nav_css=nav_css, admin=can("bundles.edit"),
                                   min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY, sku_join=SKU_JOIN,
                                   shop=sc.SHOP, edit=edit, today="")
 
@@ -1574,7 +1574,7 @@ def bundle_list():
         f"(from {'sales.bundles - new tables' if new else 'old table bundles'})")
     import shopify_create as sc                              # SECTION 9: store name for the Shopify links
     import item_edit
-    return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin(),
+    return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=can("bundles.edit"),
                                   shop=sc.SHOP, markets=item_edit.PRICE_COLS, labels=item_edit.EDIT_LABELS,
                                   min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY,
                                   typed_ok=prices_ok, at_buttons=AT_BUTTONS)
@@ -1583,8 +1583,8 @@ def bundle_list():
 @bundle_bp.post("/bundle/delete")
 def bundle_delete():
     """Delete button on the Bundles list (admins). Body {"id": 12}. Deletes the bundle row; one in Shopify -> Draft there."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("bundles.edit"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         bid = int((request.get_json(silent=True) or {}).get("id"))
     except (TypeError, ValueError):
@@ -1788,8 +1788,8 @@ def at_make(cur, b):
 @bundle_bp.get("/bundle/airtable/preview")
 def bundle_airtable_preview():
     """Admins: what 'Load bundles from Airtable' WOULD do - field names, how fields are used, first rows. Saves nothing."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("bundles.edit"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         recs, known, by_sku = at_read()
     except Exception as ex:
@@ -1825,8 +1825,8 @@ def bundle_airtable_preview():
 @bundle_bp.post("/bundle/airtable/load")
 def bundle_airtable_load():
     """Admins: every Airtable 'Bundle offers' row -> table bundles (added, or updated when loaded before)."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("bundles.edit"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         recs, known, by_sku = at_read()
     except Exception as ex:
@@ -2298,8 +2298,8 @@ def shopify_push(bid, user):
 @bundle_bp.post("/bundle/shopify")
 def bundle_shopify():
     """'Create in website' / 'Update in website' on a bundle card (admins). Body {"id": 12}."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("bundles.edit"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         bid = int((request.get_json(silent=True) or {}).get("id"))
     except (TypeError, ValueError):
@@ -2347,8 +2347,8 @@ def make_description(cur, b):
 @bundle_bp.post("/bundle/description")
 def bundle_description():
     """'Create description' on a bundle card (admins). Body {"id": 12} -> {"ok", "description", "note"}."""
-    if not is_admin():
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("bundles.edit"):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         bid = int((request.get_json(silent=True) or {}).get("id"))
     except (TypeError, ValueError):

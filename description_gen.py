@@ -25,7 +25,7 @@ import json
 import requests
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 import run_history                           # every click + its steps -> Run history (/item-master/history)
 
 desc_bp = Blueprint("description_gen", __name__)
@@ -60,7 +60,7 @@ DESC_CSS = """ /* Create product description button (admins only, description_ge
 """
 
 # r = product row; goes right under the "View on fragrantsouq.com" link
-DESC_HTML = """{% if admin %}
+DESC_HTML = """{% if can('items.edit') %}
       <button type="button" class="desc-btn" data-has="{{ 1 if r.has_desc else 0 }}"
               {% if not r.has_notes %}disabled title="Add the notes (top / middle / base) first"{% endif %}
               onclick="createDesc('{{ r.fi_record_id }}', this)">Create product description</button>
@@ -158,9 +158,9 @@ def call_api(payload):
 def create_description():
     """Button 'Create product description': item_master -> API -> item_master.shopify_description. No Airtable.
     Every step is saved in the Run history (run_history.py, page /item-master/history)."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[DESC] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     fid = ((request.get_json(silent=True) or {}).get("fi_record_id") or "").strip()
     if not fid.startswith(("rec", "new")):            # rec = from Airtable, new = Create a new item
         return jsonify({"ok": False, "error": "no product given"}), 400

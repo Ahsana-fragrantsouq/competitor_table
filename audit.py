@@ -60,7 +60,7 @@ PER_PAGE = 100
 TABLE_LABELS = {
     "competitor_table": "Product (Competitor table)", "item_master": "Item Master",
     "bundles": "Bundle", "app_settings": "Setting",
-    "brand_discount": "Brand rate", "brand_automation": "Automatic brand", "app_users": "User",
+    "brand_discount": "Brand rate", "brand_automation": "Automatic brand", "app_users": "User", "ops.users": "User", "ops.roles": "Role",
     "brand_sku": "Brand SKU",
 }
 
@@ -336,7 +336,7 @@ def _show(v):
 @audit_bp.route("/history")
 def history_page():
     """All recorded changes, newest first. Admins only."""
-    if g.get("role") != "admin":
+    if not __import__("auth").can("items.edit"):   # role management (2026-12-11): was "admins only"
         log(f"[AUDIT] page refused: {g.get('user')} is not an admin")
         return redirect("/competitors")
     import competitors_page                                  # here = no import loop

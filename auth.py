@@ -5,6 +5,10 @@ All users live ONLY in the database (table app_users in french_fragrance_db), ma
 Settings -> User management. Passwords are saved hashed (never readable). Role = admin or user.
     admin -> everything + User management
     user  -> everything except User management
+ROLE MANAGEMENT (test site, 2026-12-11): after /newdb-users/run the logins are in ops.users (database v2) and each
+role (Settings -> Role management, roles.py) has its own ticked permissions; every page / button checks its permission
+with can("...") (PATH_PERMISSIONS below + the check in each button's own file). Before that run: admin = all, user =
+see competitor table + Update price (same as before).
 There is always at least one active admin: the last admin cannot be removed, disabled or made a user.
 
 One-time move from Render: if Render -> Environment still has USERS (name:pass;name2:pass2) and the
@@ -81,7 +85,7 @@ CREATE TABLE IF NOT EXISTS app_users (
 ALTER TABLE app_users ADD COLUMN IF NOT EXISTS failed_logins INT NOT NULL DEFAULT 0;   -- wrong passwords in a row
 ALTER TABLE app_users ADD COLUMN IF NOT EXISTS locked_until  TIMESTAMP;                -- locked until this time
 """
-ROLES = ("admin", "user")
+ROLES = ("admin", "user")                         # roles BEFORE the logins move (after it: ops.roles, any role)
 NAME_RE = re.compile(r"^[a-z0-9._-]{2,30}$")      # allowed usernames
 # MAIN ADMIN (owner): always an active admin. Other admins cannot change its password, make it a user,
 # disable it or remove it - only the main admin can change its own password. Change the name here if needed.
@@ -99,6 +103,111 @@ RUN_PATH = re.compile(r"^/([a-z-]+/(run|status|test|load)"
 
 _table_ready = False          # set to True after the table was created / updated once
 
+# ---------------------------------------------------------------- ROLE MANAGEMENT (database v2)
+# TEST SITE (2026-12-11, user: "add role management in test site"; chosen: "Yes, fully" = the permissions ticked
+# for a role control every page and button; "Move to design table" = logins in ops.users; User role "Same as today").
+# Before /newdb-users/run: logins in app_users, role admin = every permission, user = USER_TODAY.
+# After it (app_users renamed app_users_old): logins in ops.users, each role's permissions in ops.role_permissions,
+# set on Settings -> Role management (roles.py). Code checks a permission with can("items.edit").
+ALL_PERMISSIONS = ("competitor.view", "competitor.match", "pricing.update", "settings.pricing", "items.edit",
+                   "bundles.edit", "crm.view", "crm.edit", "crm.campaigns", "extractor.use", "purchasing.edit",
+                   "users.manage")
+# PRODUCTION (2026-12-14, user: "add ... role management step by step in production without ... creating any problems"):
+# on production Update price is admins only since 2026-12-08, so a 'user' can only look (same as today). Tick
+# "pricing.update" for the User role on Settings -> Role management to allow Update price again.
+USER_TODAY = ("competitor.view",)                   # what a 'user' could do before role management
+_moved = {"ok": False}
+
+
+def logins_moved(cur):
+    """True after /newdb-users/run: the logins are in ops.users (old table renamed app_users_old)."""
+    if _moved["ok"]:
+        return True
+    cur.execute("SELECT to_regclass('ops.users') IS NOT NULL AND to_regclass('public.app_users') IS NULL "
+                "AND to_regclass('public.app_users_old') IS NOT NULL AS ok")
+    r = cur.fetchone()
+    if r and (r["ok"] if isinstance(r, dict) else r[0]):
+        _moved["ok"] = True
+        auth_log("[USERS] Logins are in ops.users (role management on)")
+    return _moved["ok"]
+
+
+def utab():
+    """(table, role column, 'now' in that table's time type) of the logins table in use."""
+    return ("ops.users", "role_code", "now()") if _moved["ok"] else ("app_users", "role", "LOCALTIMESTAMP")
+
+
+def role_permissions(cur, role):
+    """Set of permission codes of a role."""
+    if not role:
+        return set()
+    if not _moved["ok"]:
+        return set(ALL_PERMISSIONS) if role == "admin" else set(USER_TODAY)
+    cur.execute("SELECT permission_code FROM ops.role_permissions WHERE role_code = %s", (role,))
+    return {r["permission_code"] for r in cur.fetchall()}
+
+
+def can(code):
+    """True when the logged-in user's role has this permission (e.g. can("items.edit")). Also usable in pages:
+    {% if can('items.edit') %}."""
+    try:
+        return code in (g.get("perms") or ())
+    except RuntimeError:                                   # outside a web request (background job)
+        return False
+
+
+def list_roles():
+    """[(code, name)] of the roles a user can be given (main admin is only for the main admin user)."""
+    try:
+        conn, cur = users_db()
+        try:
+            if not _moved["ok"]:
+                return [("user", "User"), ("admin", "Admin")]
+            cur.execute("SELECT code, name FROM ops.roles WHERE code <> 'main_admin' ORDER BY "
+                        "CASE code WHEN 'admin' THEN 0 WHEN 'user' THEN 1 WHEN 'viewer' THEN 2 ELSE 3 END, name")
+            return [(r["code"], r["name"]) for r in cur.fetchall()]
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as ex:
+        auth_log(f"[USERS] Could not list roles: {ex}")
+        return []
+
+
+# Pages / job links that have no permission check of their own (the buttons check theirs in their own file).
+# First matching line wins. Run links opened with the right ?secret= are not checked (no user).
+PATH_PERMISSIONS = [
+    ("POST", re.compile(r"^/competitor/update-prices?$"), "pricing.update"),      # Update price (card / all)
+    ("GET", re.compile(r"^/competitor/update-least$"), "pricing.update"),
+    ("GET", re.compile(r"^/shopify-prices/(run|test)$"), "pricing.update"),
+    ("GET", re.compile(r"^/(item-master|brand-sku)/load$"), "items.edit"),
+    ("GET", re.compile(r"^/bundle/airtable/preview$"), "bundles.edit"),
+    ("GET", re.compile(r"^/competitor/(match-[a-z]+|load-fi|load-our-links)$"), "competitor.match"),
+    ("GET", re.compile(r"^/(?!newdb)[a-z0-9-]+/(run|test|load|check)$"), "competitor.match"),   # shop downloads
+    ("POST", re.compile(r"^/samawa/run$"), "competitor.match"),
+    ("GET", re.compile(r"^/(competitors|ff-catalog|samawa-catalog)$"), "competitor.view"),
+    ("GET", re.compile(r"^/extractor(/|$)"), "extractor.use"),
+    ("POST", re.compile(r"^/extractor/"), "extractor.use"),
+]
+
+
+def needed_permission(method, path):
+    m = "GET" if method in ("GET", "HEAD") else method
+    for meth, rx, perm in PATH_PERMISSIONS:
+        if meth == m and rx.match(path):
+            return perm
+    return None
+
+
+NO_RIGHT_HTML = """<!doctype html><html><head><title>Not allowed</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><style>
+ body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#1c1b19;color:#f2efe9;
+      font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif;padding:20px}
+ div{max-width:420px;background:#252420;border:1px solid #3a3833;border-radius:16px;padding:28px}
+ a{color:#f2d675}</style></head><body><div><h2 style="margin-top:0">Not allowed</h2>
+<p>Your role does not allow this page. Ask an admin (Settings &rarr; Role management).</p>
+<p><a href="/item-master">Item Master</a> &middot; <a href="/logout">Log out</a></p></div></body></html>"""
+
 
 def users_db():
     url = os.environ.get("FF_DATABASE_URL")
@@ -107,12 +216,13 @@ def users_db():
     conn = psycopg2.connect(url, sslmode="require")
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
     global _table_ready
-    if not _table_ready:
-        # create / update the table ONCE (ALTER TABLE locks the table, so it must not run on every connection)
+    if not logins_moved(cur) and not _table_ready:
+        # create / update the table ONCE (ALTER TABLE locks the table, so it must not run on every connection).
+        # Never after the logins move (it would bring back an empty app_users).
         cur.execute(USERS_CREATE)
-        conn.commit()
         _table_ready = True
         auth_log("[USERS] Table app_users ready")
+    conn.commit()
     return conn, cur
 
 
@@ -121,8 +231,13 @@ def db_user(username):
     try:
         conn, cur = users_db()
         try:
-            cur.execute("SELECT *, GREATEST(0, CEIL(EXTRACT(EPOCH FROM (locked_until - LOCALTIMESTAMP)) / 60))::int AS lock_left FROM app_users WHERE username = %s", (username,))
+            t, rc, now = utab()
+            cur.execute(f"SELECT *, {rc} AS role, GREATEST(0, CEIL(EXTRACT(EPOCH FROM (locked_until - {now})) / 60))::int "
+                        f"AS lock_left FROM {t} WHERE username = %s", (username,))
             row = cur.fetchone()
+            if row is not None:
+                row = dict(row)
+                row["perms"] = role_permissions(cur, row["role"])
             conn.commit()
             return row
         finally:
@@ -140,14 +255,15 @@ def import_env_users():
     try:
         conn, cur = users_db()
         try:
-            cur.execute("SELECT COUNT(*) AS n FROM app_users")
+            t, rc, _ = utab()
+            cur.execute(f"SELECT COUNT(*) AS n FROM {t}")
             n = cur.fetchone()["n"]
             if n:
                 auth_log(f"[USERS] {n} users in the database"
                          + (" - USERS in Render is NOT used any more, you can delete it" if old else ""))
             elif old:
                 for name, pw in old.items():
-                    cur.execute("INSERT INTO app_users (username, password_hash, role, created_by) "
+                    cur.execute(f"INSERT INTO {t} (username, password_hash, {rc}, created_by) "
                                 "VALUES (%s, %s, 'admin', 'moved from Render USERS') ON CONFLICT DO NOTHING",
                                 (name, generate_password_hash(pw)))
                 auth_log(f"[USERS] Moved {len(old)} users from Render USERS into the database as admins: "
@@ -180,11 +296,13 @@ def reset_admin_from_env():
         return
     try:
         conn, cur = users_db()
-        cur.execute("""INSERT INTO app_users (username, password_hash, role, active, created_by)
-                       VALUES (%s, %s, 'admin', TRUE, 'RESET_ADMIN')
+        t, rc, _ = utab()
+        role = "main_admin" if (_moved["ok"] and name == MAIN_ADMIN) else "admin"
+        cur.execute(f"""INSERT INTO {t} (username, password_hash, {rc}, active, created_by)
+                       VALUES (%s, %s, %s, TRUE, 'RESET_ADMIN')
                        ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash,
-                           role = 'admin', active = TRUE, failed_logins = 0, locked_until = NULL""",
-                    (name, generate_password_hash(pw)))
+                           {rc} = EXCLUDED.{rc}, active = TRUE, failed_logins = 0, locked_until = NULL""",
+                    (name, generate_password_hash(pw), role))
         conn.commit()
         cur.close()
         conn.close()
@@ -195,9 +313,19 @@ def reset_admin_from_env():
 
 
 def active_admins(cur):
-    """How many active admins there are (used so the LAST admin can never be removed)."""
-    cur.execute("SELECT COUNT(*) AS n FROM app_users WHERE role = 'admin' AND active")
+    """How many active users can manage users (used so the LAST one can never be removed)."""
+    if _moved["ok"]:
+        cur.execute("""SELECT COUNT(*) AS n FROM ops.users u WHERE u.active AND EXISTS (
+                         SELECT 1 FROM ops.role_permissions p WHERE p.role_code = u.role_code
+                                                                AND p.permission_code = 'users.manage')""")
+    else:
+        cur.execute("SELECT COUNT(*) AS n FROM app_users WHERE role = 'admin' AND active")
     return cur.fetchone()["n"]
+
+
+def manages_users(cur, role):
+    """True when this role has 'users.manage' (Admin / Main admin, or a role it was ticked for)."""
+    return "users.manage" in role_permissions(cur, role)
 
 
 def lock_minutes_left(row):
@@ -222,18 +350,19 @@ def check_login(username, password):
         auth_log(f"[LOCK] '{username}' is locked for {left} more minute(s) -> login refused")
         return None, f"Too many wrong passwords. Try again in {left} minute{'s' if left != 1 else ''}."
     conn, cur = users_db()
+    t, rc, now = utab()
     try:
         if not check_password_hash(row["password_hash"], password or ""):
             tries = (row["failed_logins"] or 0) + 1
             if tries >= MAX_TRIES:                         # lock now, start counting again afterwards
-                cur.execute("UPDATE app_users SET failed_logins = 0, locked_until = NOW() + %s * INTERVAL '1 minute' "
+                cur.execute(f"UPDATE {t} SET failed_logins = 0, locked_until = {now} + %s * INTERVAL '1 minute' "
                             "WHERE username = %s", (LOCK_MINUTES, username))
                 auth_log(f"[LOCK] '{username}': {tries} wrong passwords -> locked for {LOCK_MINUTES} minutes")
                 return None, f"Too many wrong passwords. Try again in {LOCK_MINUTES} minutes."
-            cur.execute("UPDATE app_users SET failed_logins = %s WHERE username = %s", (tries, username))
+            cur.execute(f"UPDATE {t} SET failed_logins = %s WHERE username = %s", (tries, username))
             auth_log(f"[LOCK] '{username}': wrong password {tries}/{MAX_TRIES}")
             return None, None
-        cur.execute("UPDATE app_users SET last_login = NOW(), failed_logins = 0, locked_until = NULL "
+        cur.execute(f"UPDATE {t} SET last_login = {now}, failed_logins = 0, locked_until = NULL "
                     "WHERE username = %s", (username,))
         return row["role"], None
     finally:
@@ -243,14 +372,16 @@ def check_login(username, password):
 
 
 def current_role(username):
-    """Role of a logged-in user right now (so a disabled / removed user is logged out at once).
-    None = no longer allowed."""
+    """(role, permissions) of a logged-in user right now (so a disabled / removed user is logged out at once,
+    and a role change works at the next click). role None = no longer allowed."""
     row = db_user(username)
-    return row["role"] if row and row["active"] else None
+    return (row["role"], row["perms"]) if row and row["active"] else (None, set())
 
 
 def is_admin():
-    return g.get("role") == "admin"
+    """True for users who may manage users (role Admin / Main admin). Other buttons check their own permission
+    with can(...)."""
+    return can("users.manage")
 
 
 def list_users():
@@ -259,7 +390,9 @@ def list_users():
     try:
         conn, cur = users_db()
         try:
-            cur.execute("SELECT *, GREATEST(0, CEIL(EXTRACT(EPOCH FROM (locked_until - LOCALTIMESTAMP)) / 60))::int AS lock_left FROM app_users ORDER BY username")
+            t, rc, now = utab()
+            cur.execute(f"SELECT *, {rc} AS role, GREATEST(0, CEIL(EXTRACT(EPOCH FROM (locked_until - {now})) / 60))::int "
+                        f"AS lock_left FROM {t} ORDER BY username")
             out += [{**r, "fixed": False, "locked": lock_minutes_left(r), "main": r["username"] == MAIN_ADMIN}
                     for r in cur.fetchall()]
             conn.commit()
@@ -275,6 +408,7 @@ def list_users():
 def init_auth(app):
     """Turn on the login check for every request."""
     app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+    app.jinja_env.globals["can"] = can                       # pages: {% if can('items.edit') %} (role management)
     if not os.environ.get("SECRET_KEY"):
         auth_log("[AUTH] SECRET_KEY not set -> everyone has to log in again after each deploy")
     import_env_users()                                        # one-time move of old Render USERS
@@ -289,8 +423,9 @@ def init_auth(app):
     def require_login():
         g.user = session.get("user")
         g.role = None
+        g.perms = set()
         if g.user:
-            g.role = current_role(g.user)            # checked every time: disabled/removed users are logged out
+            g.role, g.perms = current_role(g.user)   # checked every time: disabled/removed users are logged out
             if g.role is None:
                 auth_log(f"[AUTH] '{g.user}' is disabled or removed -> logged out")
                 session.clear()
@@ -314,6 +449,12 @@ def init_auth(app):
         if g.user:
             if request.method == "POST":
                 auth_log(f"[AUTH] {g.user} -> {request.method} {request.path}")   # who changed what
+            need = needed_permission(request.method, request.path)      # role management (2026-12-11)
+            if need and not can(need):
+                auth_log(f"[ROLES] Refused: {g.user} ({g.role}) has no '{need}' for {request.method} {request.path}")
+                if request.method == "GET" and not request.is_json:
+                    return NO_RIGHT_HTML, 403
+                return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
             return None
         if request.method != "GET" or request.is_json:
             return jsonify({"ok": False, "error": "Please log in again (session expired)"}), 401
@@ -428,7 +569,7 @@ def editable(name, action="change"):
     The main admin can only change its own password - nothing else, by nobody."""
     if name == MAIN_ADMIN and not (action == "password" and g.user == MAIN_ADMIN):
         auth_log(f"[USERS] Refused: {g.user} tried to {action} the main admin '{MAIN_ADMIN}'")
-        return f"'{name}' is the main admin and cannot be changed by other users."
+        return f"'{name}' is the super admin and cannot be changed by other users."
     if not db_user(name):
         return f"User '{name}' not found."
     return None
@@ -440,7 +581,8 @@ def users_add():
         return r
     name = (request.form.get("username") or "").strip().lower()
     pw = request.form.get("password") or ""
-    role = request.form.get("role") if request.form.get("role") in ROLES else "user"
+    codes = [c for c, _ in list_roles()]                    # main admin is never given here
+    role = request.form.get("role") if request.form.get("role") in codes else "user"
     auth_log(f"[USERS] {g.user} -> add '{name}' ({role})")
     if not NAME_RE.match(name):
         return back(error="Username: 2-30 characters, only letters, numbers, . _ -")
@@ -449,9 +591,10 @@ def users_add():
     if db_user(name):
         return back(error=f"User '{name}' already exists.")
     conn, cur = users_db()
+    t, rc, _ = utab()
     import audit                                            # QA FIX M6: change history (password never written)
-    ch = audit.track(cur, "app_users", "username", name)
-    cur.execute("INSERT INTO app_users (username, password_hash, role, created_by) VALUES (%s, %s, %s, %s)",
+    ch = audit.track(cur, t, "username", name)
+    cur.execute(f"INSERT INTO {t} (username, password_hash, {rc}, created_by) VALUES (%s, %s, %s, %s)",
                 (name, generate_password_hash(pw), role, g.user))
     ch.done()
     conn.commit()
@@ -471,10 +614,11 @@ def users_password(name):
     if len(pw) < MIN_PASSWORD:
         return back(error=f"Password must have at least {MIN_PASSWORD} characters.")
     conn, cur = users_db()
-    cur.execute("UPDATE app_users SET password_hash = %s, failed_logins = 0, locked_until = NULL "
+    t, rc, _ = utab()
+    cur.execute(f"UPDATE {t} SET password_hash = %s, failed_logins = 0, locked_until = NULL "
                 "WHERE username = %s", (generate_password_hash(pw), name))         # new password also unlocks
     import audit                                            # QA FIX M6: only "password changed", never the password
-    audit.write(cur, "app_users", name, {"password": "(old)"}, {"password": "changed"})
+    audit.write(cur, t, name, {"password": "(old)"}, {"password": "changed"})
     conn.commit()
     cur.close()
     conn.close()
@@ -489,24 +633,28 @@ def users_role(name):
     if (err := editable(name)):
         return back(error=err)
     role = request.form.get("role")
-    if role not in ROLES:
+    names = dict(list_roles())                              # any role from Role management (not main admin)
+    if role not in names:
         return back(error="Unknown role.")
-    if name == g.user and role != "admin":
-        return back(error="You cannot remove your own admin role.")
     conn, cur = users_db()
-    if role != "admin" and db_user(name)["role"] == "admin" and active_admins(cur) <= 1:
+    t, rc, _ = utab()
+    if name == g.user and not manages_users(cur, role):
+        cur.close(); conn.close()
+        return back(error="You cannot take User management away from yourself.")
+    if (not manages_users(cur, role) and manages_users(cur, db_user(name)["role"])
+            and active_admins(cur) <= 1):
         cur.close(); conn.close()
         auth_log(f"[USERS] Refused: '{name}' is the last admin")
         return back(error=f"'{name}' is the last admin - make another admin first.")
     import audit                                            # QA FIX M6: change history
-    ch = audit.track(cur, "app_users", "username", name)
-    cur.execute("UPDATE app_users SET role = %s WHERE username = %s", (role, name))
+    ch = audit.track(cur, t, "username", name)
+    cur.execute(f"UPDATE {t} SET {rc} = %s WHERE username = %s", (role, name))
     ch.done()
     conn.commit()
     cur.close()
     conn.close()
     auth_log(f"[USERS] {g.user} set '{name}' role -> {role}")
-    return back(msg=f"'{name}' is now {role}.")
+    return back(msg=f"'{name}' is now {names[role]}.")
 
 
 @auth_bp.route("/settings/users/<name>/active", methods=["POST"])
@@ -519,14 +667,15 @@ def users_active(name):
     if name == g.user and not active:
         return back(error="You cannot disable yourself.")
     conn, cur = users_db()
+    t, rc, _ = utab()
     u = db_user(name)
-    if not active and u["role"] == "admin" and u["active"] and active_admins(cur) <= 1:
+    if not active and "users.manage" in u["perms"] and u["active"] and active_admins(cur) <= 1:
         cur.close(); conn.close()
         auth_log(f"[USERS] Refused: '{name}' is the last admin")
         return back(error=f"'{name}' is the last admin - make another admin first.")
     import audit                                            # QA FIX M6: change history
-    ch = audit.track(cur, "app_users", "username", name)
-    cur.execute("UPDATE app_users SET active = %s, failed_logins = 0, locked_until = NULL "
+    ch = audit.track(cur, t, "username", name)
+    cur.execute(f"UPDATE {t} SET active = %s, failed_logins = 0, locked_until = NULL "
                 "WHERE username = %s", (active, name))                             # Enable also unlocks
     ch.done()
     conn.commit()
@@ -545,14 +694,21 @@ def users_delete(name):
     if name == g.user:
         return back(error="You cannot remove yourself.")
     conn, cur = users_db()
+    t, rc, _ = utab()
     u = db_user(name)
-    if u["role"] == "admin" and u["active"] and active_admins(cur) <= 1:
+    if "users.manage" in u["perms"] and u["active"] and active_admins(cur) <= 1:
         cur.close(); conn.close()
         auth_log(f"[USERS] Refused: '{name}' is the last admin")
         return back(error=f"'{name}' is the last admin - make another admin first.")
     import audit                                            # QA FIX M6: change history
-    ch = audit.track(cur, "app_users", "username", name)
-    cur.execute("DELETE FROM app_users WHERE username = %s", (name,))
+    ch = audit.track(cur, t, "username", name)
+    try:
+        cur.execute(f"DELETE FROM {t} WHERE username = %s", (name,))
+    except psycopg2.IntegrityError:
+        # ops.users: saved work points at the user (e.g. photos in the photo extractor) -> keep it, disable instead
+        conn.rollback(); cur.close(); conn.close()
+        auth_log(f"[USERS] '{name}' not removed: saved work points at this user")
+        return back(error=f"'{name}' has saved work (e.g. photo extractor) and cannot be removed - use Disable.")
     ch.done()
     conn.commit()
     cur.close()

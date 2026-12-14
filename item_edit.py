@@ -166,7 +166,7 @@ EDIT_CSS = """ /* Edit (admins only, item_edit.py) */
 """
 
 # r = product row; button goes in the card's button row
-EDIT_BTN = """{% if admin %}
+EDIT_BTN = """{% if can('items.edit') %}
       <button type="button" class="edit-btn" onclick="editOpen('{{ r.fi_record_id }}')">Edit</button>
       {# Delete next to Edit (user 2026-11-06) = Item Master + Competitor table card; Airtable / Shopify untouched #}
       <button type="button" class="delete-btn" onclick="itemDelete('{{ r.fi_record_id }}', this)"
@@ -193,7 +193,7 @@ def _box(col, label, kind):
 
 
 # the boxes (hidden until Edit is clicked); goes at the bottom of the card
-EDIT_FORM = """{% if admin %}
+EDIT_FORM = """{% if can('items.edit') %}
   <form class="editbox" id="edit-{{ r.fi_record_id }}" hidden onsubmit="editSave('{{ r.fi_record_id }}', this); return false;">
     <div class="editgrid">
 """ + "".join(_box(c, l, k) for c, l, k in EDIT_COLS if k != "money") + """    </div>
@@ -212,7 +212,7 @@ EDIT_FORM = """{% if admin %}
   {% endif %}"""
 
 # the pick lists, ONCE per page (not per card): ITEM_OPTS = {column: [values]}
-EDIT_OPTS = """{% if admin %}<script>var ITEM_OPTS = {{ edit_opts|tojson }};</script>{% endif %}"""
+EDIT_OPTS = """{% if can('items.edit') %}<script>var ITEM_OPTS = {{ edit_opts|tojson }};</script>{% endif %}"""
 
 EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
   function pickShow(p) {                              // button text = the chosen value (or "Select ...")

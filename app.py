@@ -194,7 +194,7 @@ try:
 except ImportError as ex:
     price_check_bp = None
     print(f"[PC] price_check.py not found ({ex}) -> /price-check routes are switched off", flush=True)
-from auth import auth_bp, init_auth                # /login, /logout + login check on every page
+from auth import auth_bp, init_auth, can           # /login, /logout + login check on every page; can = role permission
 
 app = Flask(__name__)
 
@@ -328,6 +328,8 @@ app.register_blueprint(brand_refresh.refresh_bp)   # POST /brands/refresh, GET /
 # are built NEXT TO the old ones (newdb.py + db_v2/*.sql). On this production database everything in newdb.py stays
 # OFF until Render -> Environment has NEWDB_PRODUCTION=on (newdb.production_locked()).
 app.register_blueprint(newdb_bp)
+from roles import roles_bp                           # Settings -> Role management buttons (roles.py, 2026-12-11)
+app.register_blueprint(roles_bp)
 if price_check_bp is not None:
     app.register_blueprint(price_check_bp)
     print("[PC] Daily price check routes registered: /price-check/run, /price-check/status", flush=True)
@@ -2743,8 +2745,8 @@ run2_retry_lock = threading.Lock()
 # GET /settings/run2/sync-status reads it. The 07:00 Run 2 waits while it runs (daily_update.render_full_lists).
 @app.post("/settings/run2/retry")
 def run2_retry_route():
-    if g.get("role") != "admin":                             # same check as auth.is_admin()
-        return jsonify({"ok": False, "error": "admins only"}), 403
+    if not can("competitor.match"):   # role management (2026-12-11): was "admins only"
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     label = str(body.get("label") or "").strip()
     import daily_update as du
@@ -2953,9 +2955,9 @@ def ct_suggestion_route():
     """OK / Not OK buttons next to a suggestion link on /competitors.
     Body (JSON): {"fi_record_id": "recXXX", "shop": "samawa" | "ff" | "vp", "action": "ok" | "notok"}"""
     # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
-    if g.get("role") != "admin":                             # same check as auth.is_admin()
+    if not can("competitor.match"):   # role management (2026-12-11): was "admins only"
         log(f"[SUGGESTION] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "Only admins can answer suggestions."}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     fid, shop, action = str(body.get("fi_record_id") or ""), body.get("shop"), body.get("action")
     if shop not in SUGGESTION_SHOPS or action not in ("ok", "notok") or not fid.startswith(OWN_ID_PREFIXES):
@@ -3387,7 +3389,7 @@ def _auto_apply_v2(brands=None, reason=""):
 def auto_price_test_route():
     """READS ONLY: what the next automatic run would send the Database v2 way, switch on or off.
     ?secret=RUN_SECRET (or logged in as admin), optional &format=csv (a file for the team to check)."""
-    if g.get("role") != "admin" and RUN_SECRET and request.args.get("secret") != RUN_SECRET:
+    if not can("settings.pricing") and RUN_SECRET and request.args.get("secret") != RUN_SECRET:   # roles (2026-12-14)
         return jsonify({"ok": False, "error": "wrong secret"}), 403
     conn = pg_conn()
     cur = conn.cursor()
@@ -3438,9 +3440,9 @@ def automate_save_route():
     """'Update all' on /settings/automate. Body: {"auto": [brands ticked], "manual": [brands unticked]}.
     Saves the choice, then updates the newly automatic brands' prices in Airtable in the background."""
     # QA FIX H1 (2026-12-01, user: "fix H1"): only admins may switch brands to automatic (it changes store prices).
-    if g.get("role") != "admin":                             # same check as auth.is_admin()
+    if not can("settings.pricing"):   # role management (2026-12-11): was "admins only"
         log(f"[AUTOMATE] Refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "Only admins can change automatic brands."}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     auto = [str(b).strip() for b in body.get("auto") or [] if str(b).strip()]
     manual = [str(b).strip() for b in body.get("manual") or [] if str(b).strip()]
@@ -3496,9 +3498,9 @@ def ct_update_prices_route():
     """'Update all' bar on /competitors: set UAE Price in Airtable for SEVERAL products at once.
     Body (JSON): {"items": [{"fi_record_id": "recXXX", "price": 79}, ...]}  (max 50 = one page)
     ADMINS ONLY; a product whose price is outside its LOP / MOP is skipped (listed in "refused")."""
-    if g.get("role") != "admin":                             # same check as auth.is_admin()
-        log(f"[PRICES] {g.get('user')} is not an admin -> bulk price update refused")
-        return jsonify({"ok": False, "error": "Only admins can update prices"}), 403
+    if not can("pricing.update"):                            # role management (2026-12-14): was role == "admin"
+        log(f"[PRICES] {g.get('user')} ({g.get('role')}) has no pricing.update -> bulk price update refused")
+        return jsonify({"ok": False, "error": "Your role does not allow price updates"}), 403
     items = (request.get_json(silent=True) or {}).get("items") or []
     good, skipped, refused = {}, [], {}
     for it in items[:50]:
@@ -3935,9 +3937,9 @@ def ct_update_price_route():
     competitor_table.uae_price (+ uae_price_website -> Airtable load keeps it) + least price, item_master.uae_price.
     Body (JSON): {"fi_record_id": "recXXXX", "price": 79}
     ADMINS ONLY, and the price must be between the product's LOP and MOP (2026-12-08, see price_outside_limits)."""
-    if g.get("role") != "admin":                             # same check as auth.is_admin()
-        log(f"[PRICE] {g.get('user')} is not an admin -> Update price refused")
-        return jsonify({"ok": False, "error": "Only admins can update prices"}), 403
+    if not can("pricing.update"):                            # role management (2026-12-14): was role == "admin"
+        log(f"[PRICE] {g.get('user')} ({g.get('role')}) has no pricing.update -> Update price refused")
+        return jsonify({"ok": False, "error": "Your role does not allow price updates"}), 403
     body = request.get_json(silent=True) or {}
     fid = str(body.get("fi_record_id") or "").strip()
     try:
