@@ -3,3 +3,8 @@ requests
 gunicorn
 psycopg2-binary
 curl_cffi
+anthropic==0.40.0
+Pillow
+pillow-heif
+openpyxl
+httpx<0.28

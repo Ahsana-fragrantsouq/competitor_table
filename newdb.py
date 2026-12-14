@@ -48,6 +48,10 @@ Links (open in the browser, ?secret=RUN_SECRET):
   /newdb-items/test?secret=...    step 6: copies the latest Item Master into the new tables, switches item_master to
                                   a view on them, compares every column and tries every kind of write, then undoes all.
   /newdb-items/run?secret=...     same, SAVED: Item Master (and every page that reads it) now uses the new tables.
+  /newdb-extractor/test?secret=...  step 6c: the old photo extractor's data (Render env EXTRACTOR_OLD_DATABASE_URL, only
+                                  read) -> extractor.batches / items / corrections, then undone. Photos the old app
+                                  never kept a link of are looked up in Cloudinary (needs the CLOUDINARY_* settings).
+  /newdb-extractor/run?secret=...   same, SAVED (once only). The extractor pages are /extractor/... (extractor.py).
   /newdb-users/test?secret=...      role management: logins app_users -> ops.users, role ticks (User = same as before),
                                     app_users renamed app_users_old - then undone (nothing saved)
   /newdb-users/run?secret=...       same, SAVED (once only). Then Settings -> Role management works (roles.py).
@@ -1862,6 +1866,296 @@ def move_item_master(cur, report):
     log(f"[NEWDB-ITEMS] Item Master moved: {report['check_old_vs_new']['products_shown_from_new_tables']} products")
 
 
+# ============================================================ SECTION 3j: step 6c - old photo extractor data -> extractor.*
+# (2026-12-10, user: "same app ... but i want also to bring all the datas saved in perfume extractor";
+#  "Find them in Cloudinary" for photos the old app never kept a link of)
+# The old app (own database, Render env EXTRACTOR_OLD_DATABASE_URL, READ ONLY) had 3 tables with no links between them:
+#   recorded_items  what the AI read; all items of one photo have the SAME created_at -> one batch per (shop, time)
+#   master_table    saved items; all items of one Save have the same updated_at + the photo link
+#   corrections     logged 1-16 seconds BEFORE the items of the same Save (same shop), linked by "brand name" text
+# How they are put back together:
+#   photo of a batch  the Cloudinary link holds its upload time (/v1788328984/ = seconds since 1970): the photo uploaded
+#                     closest to the AI read (up to 2 minutes later) is that batch's photo. Photos never saved in the
+#                     old app are looked up in the Cloudinary folder 'perfume_extractor' (read only); none found = ''.
+#   saved item        the AI-read item of that photo with the same brand + name (or the brand + name before the
+#                     correction). Saved twice (the old app made a 2nd row) = a copy of the item (raw '_copy_of').
+#   correction        the item saved right after it with the same "brand name"; if nothing was saved: the item of
+#                     the shop's last photo before it.
+# Old ids / SKU are kept in raw under keys starting with '_' (_old_recorded_id, _old_master_id, _old_sku ...).
+# Copy ONCE: refused when extractor.batches already has rows.
+OLD_EXTRACTOR_FIELDS = ["brand", "name", "size", "concentration", "gender", "condition"]
+# Item Master choices + synonyms the extractor needs (design: "Edp" and "Eau de Parfum" are saved as EDP)
+EXTRACTOR_OPTIONS = [("condition", "Sealed", []), ("condition", "Tester", []), ("condition", "Used", []),
+                     ("condition", "Unknown", []),
+                     ("type", "EDP", ["Eau de Parfum"]), ("type", "EDT", ["Eau de Toilette"]),
+                     ("type", "EDC", ["Eau de Cologne"]), ("type", "Extrait De Parfum", ["Parfum Extrait"])]
+
+
+def seed_extractor_options(cur, report):
+    added = []
+    for field, value, synonyms in EXTRACTOR_OPTIONS:
+        cur.execute("SELECT value, synonyms FROM core.option_values WHERE field = %s AND lower(value) = lower(%s)",
+                    (field, value))
+        row = cur.fetchone()
+        if not row:
+            cur.execute("""INSERT INTO core.option_values (field, value, synonyms, added_by, sort_order)
+                           VALUES (%s, %s, %s, 'photo extractor', 900)""", (field, value, synonyms))
+            added.append(f"{field}: {value}" + (f" (= {', '.join(synonyms)})" if synonyms else ""))
+            continue
+        new = [s for s in synonyms if s.lower() not in [x.lower() for x in (row[1] or [])]]
+        if new:
+            cur.execute("""UPDATE core.option_values SET synonyms = synonyms || %s::text[]
+                           WHERE field = %s AND value = %s""", (new, field, row[0]))
+            added.append(f"{field}: {row[0]} = {', '.join(new)}")
+    report["choices_added"] = added
+
+
+def read_old_extractor(report):
+    url = os.environ.get("EXTRACTOR_OLD_DATABASE_URL")
+    if not url:
+        raise RuntimeError("Render env EXTRACTOR_OLD_DATABASE_URL is not set (the old extractor's DATABASE_URL)")
+    old = psycopg2.connect(url.replace("postgres://", "postgresql://", 1), sslmode="prefer", connect_timeout=15)
+    try:
+        old.set_session(readonly=True)                       # the old app's data is only read, never changed
+        cur = old.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        out = {}
+        for t, order in (("recorded_items", "created_at, id"), ("master_table", "updated_at, id"),
+                         ("corrections", "created_at, id")):
+            cur.execute(f"SELECT * FROM {t} ORDER BY {order}")
+            out[t] = [dict(r) for r in cur.fetchall()]
+    finally:
+        old.close()
+    report["old_rows"] = {t: len(v) for t, v in out.items()}
+    return out
+
+
+def _upload_time(url):
+    m = re.search(r"/v(\d{9,11})/", url or "")
+    return datetime.fromtimestamp(int(m.group(1)), timezone.utc) if m else None
+
+
+def _ctx(brand, name):
+    return f"{(brand or '').strip()} {(name or '').strip()}".strip().lower()
+
+
+def copy_extractor(cur, report):
+    import extractor
+    cur.execute("SELECT count(*) FROM extractor.batches")
+    if cur.fetchone()[0]:
+        raise RuntimeError("extractor.batches already has rows - the old extractor data was copied before")
+    old = read_old_extractor(report)
+    seed_extractor_options(cur, report)
+    opts = extractor.Options(cur)
+    utc = lambda t: t if t is None or t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+    # --- photo groups (one AI read = one batch) and saves
+    rec_groups = {}
+    for r in old["recorded_items"]:
+        rec_groups.setdefault((r["shop_name"], utc(r["created_at"])), []).append(r)
+    saves = {}
+    for r in old["master_table"]:
+        saves.setdefault((r["shop_name"], r["image_url"], utc(r["updated_at"])), []).append(r)
+    master_urls = {}
+    for (shop, url, _), _rows in saves.items():
+        if url and url not in master_urls:
+            master_urls[url] = (shop, _upload_time(url))
+
+    # --- which photo belongs to which AI read: closest upload 0-120 s after it (5 s before allowed), one-to-one
+    def assign(candidates, groups, taken_groups, taken_urls, out, how):
+        pairs = []
+        for gkey in groups:
+            if gkey in taken_groups:
+                continue
+            shop, t = gkey
+            for url, (cshop, ut) in candidates.items():
+                if url in taken_urls or ut is None or (cshop is not None and cshop != shop):
+                    continue
+                d = (ut - t).total_seconds()
+                if -5 <= d <= 120:
+                    pairs.append((abs(d), gkey, url))
+        for _, gkey, url in sorted(pairs, key=lambda p: p[0]):
+            if gkey not in taken_groups and url not in taken_urls:
+                out[gkey] = (url, how)
+                taken_groups.add(gkey)
+                taken_urls.add(url)
+
+    photo_of, taken_g, taken_u = {}, set(), set()
+    assign(master_urls, rec_groups, taken_g, taken_u, photo_of, "saved link")
+    cloud = extractor.list_cloudinary_photos()
+    report["cloudinary_photos_listed"] = "Cloudinary is not set up on Render - not looked up" if cloud is None else len(cloud)
+    if cloud:
+        assign({u: (None, t) for u, t in cloud if u not in master_urls}, rec_groups, taken_g, taken_u, photo_of,
+               "found in Cloudinary")
+
+    # --- batches + AI-read items
+    batch_of_url, batch_items, batches_by_shop = {}, {}, {}
+    stats = {"batches": 0, "photo_from_saved_link": 0, "photo_found_in_cloudinary": 0, "photo_not_found": 0}
+    for gkey in sorted(rec_groups, key=lambda k: k[1]):
+        shop, t = gkey
+        url, how = photo_of.get(gkey, ("", None))
+        stats["photo_from_saved_link" if how == "saved link" else
+              "photo_found_in_cloudinary" if how else "photo_not_found"] += 1
+        items = [dict({f: r.get(f) for f in OLD_EXTRACTOR_FIELDS}, _old_recorded_id=r["id"]) for r in rec_groups[gkey]]
+        bid, ids = extractor.save_batch(cur, shop, url, items, None, opts, uploaded_at=t)
+        cur.execute("UPDATE extractor.batches SET ai_model = NULL WHERE id = %s", (bid,))   # model not known
+        stats["batches"] += 1
+        batch_items[bid] = [{"id": i, "raw": it, "saved": False} for i, it in zip(ids, items)]
+        batches_by_shop.setdefault(extractor.shop_key(shop), []).append((t, bid))
+        if url:
+            batch_of_url[url] = bid
+    # a saved photo with no AI read at all -> its own batch
+    for url, (shop, ut) in master_urls.items():
+        if url not in batch_of_url:
+            first_save = min(k[2] for k in saves if k[1] == url)
+            bid, _ = extractor.save_batch(cur, shop, url, [], None, opts, uploaded_at=ut or first_save)
+            cur.execute("UPDATE extractor.batches SET ai_model = NULL WHERE id = %s", (bid,))
+            batch_of_url[url], batch_items[bid] = bid, []
+            batches_by_shop.setdefault(extractor.shop_key(shop), []).append((ut or first_save, bid))
+            stats["batches"] += 1
+            stats["batches_from_saved_photo_only"] = stats.get("batches_from_saved_photo_only", 0) + 1
+
+    # corrections grouped per Save moment
+    corr_groups = {}
+    for c in old["corrections"]:
+        corr_groups.setdefault((c["shop_name"], utc(c["created_at"])), []).append(c)
+
+    def corr_group_before(shop, saved_at):
+        best = None
+        for (cshop, ct), rows in corr_groups.items():
+            d = (saved_at - ct).total_seconds()
+            if cshop == shop and 0 <= d <= 300 and (best is None or d < best[0]):
+                best = (d, rows)
+        return best[1] if best else []
+
+    # --- saved items (old master_table)
+    pairing = {"same_brand_name": 0, "brand_name_before_correction": 0, "copy_saved_again": 0, "no_ai_row": 0}
+    sku_found = sku_not_found = 0
+    sku_missing = []
+    saved_in = {}                          # save key -> [(item id, context)]
+    cur2 = cur.connection.cursor()
+    for skey in sorted(saves, key=lambda k: k[2]):
+        shop, url, saved_at = skey
+        bid = batch_of_url.get(url)
+        before = corr_group_before(shop, saved_at)
+        for m in saves[skey]:
+            ctx = _ctx(m["brand"], m["name"])
+            orig = {"brand": m["brand"], "name": m["name"]}
+            for c in before:                                     # brand / name as the AI read them
+                if (c["item_context"] or "").strip().lower() == ctx and c["field_name"] in orig:
+                    orig[c["field_name"]] = c["original_value"]
+            cands = batch_items.get(bid, [])
+            hit, how = None, None
+            for want, label in ((ctx, "same_brand_name"), (_ctx(orig["brand"], orig["name"]), "brand_name_before_correction")):
+                same = [x for x in cands if _ctx(x["raw"].get("brand"), x["raw"].get("name")) == want]
+                if same:
+                    hit = next((x for x in same if not x["saved"]), None) or dict(same[0], copy=True)
+                    how = label
+                    break
+            if hit and not hit.get("copy"):
+                item_id = hit["id"]
+                hit["saved"] = True
+                pairing[how] += 1
+            else:
+                if hit:                                          # saved again in the old app -> a copy of the item
+                    raw = dict(hit["raw"], _copy_of=hit["id"])
+                    pairing["copy_saved_again"] += 1
+                else:
+                    raw = dict({f: m.get(f) for f in OLD_EXTRACTOR_FIELDS}, _no_ai_row=True)
+                    pairing["no_ai_row"] += 1
+                if bid is None:
+                    bid, _ = extractor.save_batch(cur, shop, url or "", [], None, opts, uploaded_at=saved_at)
+                    batch_of_url[url], batch_items[bid] = bid, []
+                item_id = extractor.insert_item(cur, bid, raw, extractor.clean_fields(cur, opts, raw))
+                batch_items[bid].append({"id": item_id, "raw": raw, "saved": True})
+            f = extractor.clean_fields(cur, opts, m)
+            pid, status = None, "new"
+            if m.get("sku"):
+                cur2.execute("SELECT id FROM core.products WHERE upper(sku) = upper(%s)", (m["sku"],))
+                row = cur2.fetchone()
+                if row:
+                    pid, status = row[0], "in_catalog"
+                    sku_found += 1
+                else:
+                    status = "unchecked"
+                    sku_not_found += 1
+                    sku_missing.append(m["sku"])
+            cur.execute("""UPDATE extractor.items SET brand_text = %s, brand_id = %s, name = %s, size_label = %s,
+                                  size_ml = %s, concentration = %s, gender = %s, condition = %s,
+                                  matched_product_id = %s, match_status = %s, saved = TRUE, saved_at = %s,
+                                  raw = raw || %s
+                            WHERE id = %s""",
+                        (f["brand_text"], f["brand_id"], f["name"], f["size_label"], f["size_ml"], f["concentration"],
+                         f["gender"], f["condition"], pid, status, saved_at,
+                         psycopg2.extras.Json({k: v for k, v in (("_old_master_id", m["id"]), ("_old_sku", m.get("sku")),
+                                                                 ("_old_product_name", m.get("product_name"))) if v}),
+                         item_id))
+            cur.execute("UPDATE extractor.batches SET status = 'reviewed' WHERE id = %s", (bid,))
+            saved_in.setdefault(skey, []).append((item_id, ctx))
+
+    # --- corrections
+    links = {"item_saved_right_after": 0, "ai_item_same_brand_name": 0, "ai_item_brand_name_before_correction": 0,
+             "ai_item_name_in_text": 0, "first_item_of_that_photo (guess)": 0, "not_copied_no_photo": 0}
+    for (shop, ct), rows in sorted(corr_groups.items(), key=lambda kv: kv[0][1]):
+        after = [(k[2] - ct).total_seconds() for k in saves if k[0] == shop and 0 <= (k[2] - ct).total_seconds() <= 300]
+        skey = None
+        if after:
+            d = min(after)
+            skey = next(k for k in saves if k[0] == shop and (k[2] - ct).total_seconds() == d)
+        prior = sorted([x for x in batches_by_shop.get(extractor.shop_key(shop), []) if x[0] <= ct], reverse=True)
+        bid = (batch_of_url.get(skey[1]) if skey else None) or (prior[0][1] if prior else None)
+        for c in rows:
+            ctx = (c["item_context"] or "").strip().lower()
+            item_id = next((i for i, x in saved_in.get(skey, []) if x == ctx), None) if skey else None
+            how = "item_saved_right_after" if item_id else None
+            cands = [x for x in batch_items.get(bid, []) if not x["raw"].get("_copy_of")]
+            if not item_id and cands:
+                # "brand name" with the corrected words put back to what the AI read
+                before_fix = ctx
+                for c2 in rows:
+                    if ((c2["item_context"] or "").strip().lower() == ctx and c2["field_name"] in ("brand", "name")
+                            and c2["corrected_value"]):
+                        before_fix = before_fix.replace(c2["corrected_value"].strip().lower(),
+                                                        (c2["original_value"] or "").strip().lower())
+                before_fix = " ".join(before_fix.split())
+                raw_ctx = lambda x: _ctx(x["raw"].get("brand"), x["raw"].get("name"))
+                for test, label in (
+                        (lambda x: raw_ctx(x) == ctx, "ai_item_same_brand_name"),
+                        (lambda x: before_fix != ctx and raw_ctx(x) == before_fix,
+                         "ai_item_brand_name_before_correction"),
+                        (lambda x: (x["raw"].get("name") or "").strip() != ""
+                         and (x["raw"].get("name") or "").strip().lower() in ctx, "ai_item_name_in_text")):
+                    found = next((x for x in cands if test(x)), None)
+                    if found:
+                        item_id, how = found["id"], label
+                        break
+                if not item_id:
+                    item_id, how = cands[0]["id"], "first_item_of_that_photo (guess)"
+            if not item_id:
+                links["not_copied_no_photo"] += 1
+                continue
+            links[how] += 1
+            cur.execute("""INSERT INTO extractor.corrections (item_id, field, original_value, corrected_value,
+                                                              corrected_at) VALUES (%s, %s, %s, %s, %s)""",
+                        (item_id, c["field_name"], c["original_value"], c["corrected_value"], ct))
+
+    cur.execute("""SELECT (SELECT count(*) FROM extractor.batches), (SELECT count(*) FROM extractor.items),
+                          (SELECT count(*) FROM extractor.items WHERE saved),
+                          (SELECT count(*) FROM extractor.corrections),
+                          (SELECT count(*) FROM competitor.shops WHERE kind = 'physical')""")
+    b, i, s, c, shops = cur.fetchone()
+    cur.execute("SELECT name FROM competitor.shops WHERE kind = 'physical' ORDER BY name")
+    report.update({
+        "photos": stats, "saved_items_paired_with_ai_item": pairing,
+        "saved_items_sku": {"found_in_item_master": sku_found, "not_in_item_master": sku_not_found,
+                            "not_found_skus": sorted(set(sku_missing))},
+        "corrections_linked": links,
+        "new_tables": {"extractor.batches": b, "extractor.items": i, "items_saved": s,
+                       "extractor.corrections": c, "physical_shops": shops},
+        "physical_shops": [r[0] for r in cur.fetchall()],
+    })
+    log(f"[NEWDB-EXTRACTOR] {b} photos, {i} items ({s} saved), {c} corrections, {shops} physical shops")
+
+
 # ============================================================ SECTION 3k: role management - logins -> ops.users
 # (2026-12-11, user: "add role management in test site"; chosen: "Move to design table" + User role "Same as today")
 # 1. every login of app_users -> ops.users (same username, password, active / locked state; main admin = Main admin,
@@ -1921,7 +2215,8 @@ def move_logins(cur, report):
 V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.option_values", "core.products",
              "core.product_listings", "core.stock_levels", "core.cost_history", "competitor.shops",
              "competitor.listings", "competitor.matches", "pricing.product_rules", "sales.bundles",
-             "sales.bundle_items", "core.product_images"]
+             "sales.bundle_items", "core.product_images", "extractor.batches", "extractor.items",
+             "extractor.corrections"]
 
 
 def counts(cur):
@@ -1942,6 +2237,7 @@ JOB_NAMES = {"all": "steps 1 + 2", "cost": "Airtable cost -> core.cost_history",
              "compare": "step 5: old vs new suggested price",
              "bundles": "step 6: bundles -> sales.bundles",
              "items": "step 6: Item Master -> core tables",
+             "extractor": "step 6c: old photo extractor data -> extractor tables",
              "users": "role management: logins -> ops.users"}
 
 
@@ -1974,6 +2270,8 @@ def job(save, kind="all", shops=None):
             copy_bundles(cur, report)
         elif kind == "items":
             move_item_master(cur, report)
+        elif kind == "extractor":
+            copy_extractor(cur, report)
         elif kind == "users":
             move_logins(cur, report)
         else:
@@ -1987,7 +2285,8 @@ def job(save, kind="all", shops=None):
             conn.rollback()
             again = {"all": "/newdb/run", "cost": "/newdb-cost/run", "shops": "/newdb-shops/run",
                      "matches": "/newdb-matches/run", "compare": None,
-                     "bundles": "/newdb-bundles/run", "items": "/newdb-items/run", "users": "/newdb-users/run"}[kind]
+                     "bundles": "/newdb-bundles/run", "items": "/newdb-items/run",
+                     "extractor": "/newdb-extractor/run", "users": "/newdb-users/run"}[kind]
             report["result"] = (f"TEST OK - everything undone, nothing saved. Open {again} to save." if again
                                 else "DONE - comparison only, nothing changed")
         status["state"] = "done"
@@ -2122,6 +2421,18 @@ def newdb_items_run():
     return start(save=True, kind="items")
 
 
+@newdb_bp.route("/newdb-extractor/test")
+def newdb_extractor_test():
+    """Step 6c: old photo extractor data -> extractor.batches / items / corrections, then undone (nothing saved)."""
+    return start(save=False, kind="extractor")
+
+
+@newdb_bp.route("/newdb-extractor/run")
+def newdb_extractor_run():
+    """Step 6c, saved (once). The old extractor's database is only read."""
+    return start(save=True, kind="extractor")
+
+
 @newdb_bp.route("/newdb-users/test")
 def newdb_users_test():
     """Role management: logins -> ops.users + role ticks + app_users renamed, checked, then undone (nothing saved)."""
@@ -2158,6 +2469,7 @@ def newdb_status():
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
         for label, job_name in (("last_logins", JOB_NAMES["users"]),
+                                ("last_extractor", JOB_NAMES["extractor"]),
                                 ("last_item_master", JOB_NAMES["items"]),
                                 ("last_bundles", JOB_NAMES["bundles"]),
                                 ("last_compare", JOB_NAMES["compare"]),

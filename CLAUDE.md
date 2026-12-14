@@ -92,6 +92,7 @@ New tables are built **next to** the old ones, in 8 schemas: `ops`, `core`, `com
 | 5 | `/newdb-compare/run` | Comparison only, read only |
 | 6 | `/newdb-bundles` | Bundles → `sales.bundles` |
 | 6 | `/newdb-items` | Item Master → core tables |
+| 6c | `/newdb-extractor` | Old Perfume Photo Extractor app's database (env `EXTRACTOR_OLD_DATABASE_URL`, read only) → `extractor.*` (once only) |
 | Roles | `/newdb-users` | Logins `app_users` → `ops.users` (old table kept as `app_users_old`), role ticks |
 
 Status for all steps: `/newdb/status`.
@@ -106,7 +107,9 @@ Update price, automatic brands, the Shopify push and the triggers still use `pub
 
 **Two histories (2026-12-09):** `/history` (`audit.py`, `ops.audit_log`) keeps changes made by people. Automatic pricing the v2 way keeps its own record in `pricing.price_decisions`, shown at `/price-history` (`price_history.py`). Trigger C (least / suggested price moves into `ops.audit_log`) is no longer installed, at the owner's choice.
 
-**Role management (from test, 2026-12-14):** each role's ticked permissions (`ops.role_permissions`, page Settings → Role management = `roles.py`) control every page and button. Code checks `auth.can("items.edit")` (pages: `{% if can('...') %}`, page/job links: `auth.PATH_PERMISSIONS`); `auth.is_admin()` means `users.manage`. Before `/newdb-users/run`: admin = everything, user = `competitor.view` + `pricing.update` (same as before). The connector (`mcp_server.py`) acts as user `claude`, which must keep the role Admin.
+**Role management (from test, 2026-12-14):** each role's ticked permissions (`ops.role_permissions`, page Settings → Role management = `roles.py`) control every page and button. Code checks `auth.can("items.edit")` (pages: `{% if can('...') %}`, page/job links: `auth.PATH_PERMISSIONS`); `auth.is_admin()` means `users.manage`. Before `/newdb-users/run`: admin = everything, user = `competitor.view` only (Update price is admin-only since 2026-12-08). Logins moved on production 2026-12-14. The connector (`mcp_server.py`) acts as user `claude`, which must keep the role Admin.
+
+**Photo extractor (from test, 2026-12-14):** the old separate "Perfume Photo Extractor" app now lives in `extractor.py` (`/extractor/...`, screens in `extractor_templates/extractor/`, phone app `/extractor/m/`), only for roles with `extractor.use`. Claude vision reads shelf photos (env `ANTHROPIC_API_KEY`), photos go to Cloudinary folder `perfume_extractor` (env `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET`). Saves to `extractor.batches` / `items` / `corrections` + physical shops in `competitor.shops` (code `ph_...`); saved items are linked to `core.products` by brand + name + size + concentration (`find_match`). Generate SKU goes through `item_create` (Brand SKU counter, `item_master` view).
 
 **Don't run `copy_to_test.py` after the v2 move.** It only knows the old `public` tables.
 
