@@ -3,7 +3,7 @@ requests
 gunicorn
 psycopg2-binary
 curl_cffi
-anthropic==0.40.0
+anthropic==0.72.1
 Pillow
 pillow-heif
 openpyxl
