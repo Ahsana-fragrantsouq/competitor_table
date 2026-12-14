@@ -677,6 +677,9 @@ def extract():
     if "." not in photo.filename or photo.filename.rsplit(".", 1)[1].lower() not in ALLOWED_EXTENSIONS:
         return jsonify({"error": f"Unsupported file type. Allowed: {', '.join(ALLOWED_EXTENSIONS)}"}), 400
 
+    # PRODUCTION (2026-12-14, user showed "Error: 'typing.Union' object has no attribute '__discriminator__'"):
+    # the production server runs Python 3.14, which the old Claude library 0.40.0 cannot handle -> requirements
+    # now pin anthropic==0.72.1 (first version with the Python 3.14 fix). Nothing else changed here.
     import anthropic
     raw_text = None
     try:
