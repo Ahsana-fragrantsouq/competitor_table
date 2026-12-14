@@ -1,0 +1,70 @@
+{# TEST SITE (2026-12-14, user: "change the theme as competitor system"): the computer screens of the photo extractor
+   (upload, Search, Saved items) use the same dark colours, font and menu bar as the Competitor table pages.
+   Included at the END of <head>, so these rules win over the page's own (old, white) style. Phone screens
+   (m_*.html) were dark already and are not changed. Colours = competitors_page.py ":root" (6a CSS). #}
+<style>
+  :root { --bg:#1c1b19; --card:#252420; --line:#3a3833; --text:#f2efe9; --muted:#a9a397;
+          --gold:#d8b76e; --goldbtn:#7c6a45; --green:#8cc58c; --red:#e0806c; --grey:#8b877f; }
+  html { background: var(--bg); }
+  body { background: var(--bg); color: var(--text); font-family: Roboto, -apple-system, Segoe UI, Arial, sans-serif; }
+  a { color: var(--gold); }
+  h1, h2, h3 { color: var(--text); }
+  p.sub, #status, #recordStatus, .batch-status, #fileList, .status-msg { color: var(--muted); }
+
+  /* boxes */
+  form, .batch { background: var(--card); border-color: var(--line); border-radius: 14px; }
+  .batch-head img { border-color: var(--line); }
+
+  /* text boxes */
+  input[type="text"], input[type="search"], select, textarea {
+    background: var(--bg); color: var(--text); border-color: var(--line); }
+  input[type="file"] { color: var(--muted); }
+  td input[type="text"] { background: transparent; color: var(--text); }
+  td input[type="text"]:hover, .sku-input:hover { border-color: var(--muted); }
+  td input[type="text"]:focus, .sku-input:focus { background: var(--bg); border-color: var(--gold); }
+  td input[type="text"].edited, .sku-input.edited { background: #3a3220; }
+  .sku-input { color: var(--text); }
+
+  /* buttons: gold like "Update price" on the Competitor table */
+  button { background: var(--goldbtn); color: var(--text); border: 1px solid var(--goldbtn); }
+  button:hover:not(:disabled) { background: var(--gold); border-color: var(--gold); color: #1c1b19; }
+  button:disabled { background: var(--card); color: var(--grey); border-color: var(--line); }
+  button.secondary { background: var(--card); color: var(--text); border: 1px solid var(--line); }
+  .save-airtable-btn, .export-btn, .sku-pop .acts .go { background: #3f5c45; border-color: #3f5c45; color: var(--text); }
+  .save-airtable-btn:hover:not(:disabled), .export-btn:hover { background: var(--green); border-color: var(--green); color: #1c1b19; }
+
+  /* top links (Search / Saved items / Log out) */
+  .top-bar .top-right-links a, .top-bar .links a { color: var(--text); border-color: var(--line); background: var(--card); }
+  .top-bar .top-right-links a:hover { background: #f2d675; color: #1c1b19; border-color: #f2d675; }
+  .top-bar a, .top-bar a.logout-link { color: var(--muted); }
+
+  /* tables */
+  th, td { border-color: var(--line); }
+  th { background: var(--card); color: var(--muted); font-weight: 600; }
+  td { background: transparent; }
+  tr.row-saved, tr.row-saved td { background: #24322a; }
+  tr.row-saved td.checkbox-cell::after { color: var(--green); }
+
+  /* messages */
+  .error, .status-error, .confidence-low { color: var(--red); }
+  .confidence-medium { color: var(--gold); }
+  .confidence-high, .status-ok { color: var(--green); }
+
+  /* Saved items: danger zone + Generate SKU popup */
+  .danger-zone { background: #2e211d; border-color: var(--red); }
+  .danger-zone h2 { color: var(--red); }
+  .danger-zone button { background: #6b3a31; border-color: #6b3a31; }
+  .danger-zone button:hover:not(:disabled) { background: var(--red); border-color: var(--red); }
+  .sku-pop { background: var(--card); color: var(--text); border: 1px solid var(--line); }
+  .sku-pop .item, .sku-pop .none { color: var(--muted); }
+  .sku-pop label.opt { border-color: var(--line); background: var(--bg); }
+  .sku-pop label.opt:hover { background: #2e2c27; }
+  .sku-pop .tag { background: transparent; color: var(--green); border: 1px solid var(--green); }
+  .sku-pop .tag.t { color: var(--gold); border-color: var(--gold); }
+  .sku-pop .acts .cancel { background: var(--card); color: var(--text); border: 1px solid var(--line); }
+  input[type="checkbox"] { accent-color: var(--gold); }
+
+  /* menu bar from the Competitor table pages (competitors_page.NAV_CSS) */
+{{ nav_css|safe if nav_css else '' }}
+  .menu { margin-bottom: 22px; text-align: left; }
+</style>

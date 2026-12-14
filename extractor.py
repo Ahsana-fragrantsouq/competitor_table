@@ -573,12 +573,29 @@ def list_cloudinary_photos(folder="perfume_extractor"):
 
 
 # ============================================================ SECTION 6: pages
+# TEST SITE (2026-12-14, user: "change the theme as competitor system"): the 3 computer screens (upload, Search,
+# Saved items) get the Competitor table's dark colours (extractor_templates/extractor/_theme.html) and its menu bar.
+def _nav():
+    """Menu bar of the Competitor table pages + its CSS (the page still opens when the menu numbers cannot be read)."""
+    import competitors_page                                  # imported here = no import loop
+    counts = {}
+    try:
+        conn = _conn()
+        try:
+            counts = competitors_page.tab_counts(conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor))
+        finally:
+            conn.close()
+    except Exception as e:
+        log(f"[EXTRACTOR] menu counts not read: {e}")
+    return {"nav_html": competitors_page.render_nav("extractor", None, counts), "nav_css": competitors_page.NAV_CSS}
+
+
 @extractor_bp.route("/")
 def index():
     # Phones open the camera-first app; add ?desktop=1 to force the normal page.
     if is_phone() and request.args.get("desktop") != "1":
         return redirect("/extractor/m/")
-    return render_template("extractor/index.html")
+    return render_template("extractor/index.html", **_nav())
 
 
 @extractor_bp.route("/m/")
@@ -593,7 +610,7 @@ def phone_search():
 
 @extractor_bp.route("/search")
 def search_page():
-    return render_template("extractor/search.html")
+    return render_template("extractor/search.html", **_nav())
 
 
 @extractor_bp.route("/m/data")
@@ -620,7 +637,7 @@ def admin_data():
     finally:
         conn.close()
     return render_template("extractor/admin_data.html", master_items=master_items, recorded_items=recorded_items,
-                           corrections=corrections)
+                           corrections=corrections, **_nav())
 
 
 # ============================================================ SECTION 7: actions behind the buttons
