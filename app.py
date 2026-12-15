@@ -3556,10 +3556,27 @@ def ct_update_prices_route():
 OUR_SITE = os.environ.get("OUR_SITE", "https://fragrantsouq.com")
 
 
+def our_product_link(p, v, in_stock):
+    """(link, title, in stock) of one size of a Shopify product. More than one size -> the link opens the right one."""
+    url = f"{OUR_SITE}/products/{p.get('handle')}"
+    if len(p.get("variants", [])) > 1:
+        url += f"?variant={v.get('id')}"
+    return url, (p.get("title") or "").strip(), in_stock
+
+
+def can_be_bought(v):
+    """Same as "available" in Shopify's public list: stock not tracked, or sold when out of stock, or stock above 0."""
+    return (not v.get("inventory_management") or v.get("inventory_policy") == "continue"
+            or int(v.get("inventory_quantity") or 0) > 0)
+
+
 def our_stock_numbers():
     """Stock NUMBER of every SKU on fragrantsouq.com: Shopify ADMIN API (the public list only says in / out of stock).
     Uses Render env SHOPIFY_SHOP + SHOPIFY_API_TOKEN (same as 'Create in website'). Returns {SKU: qty} ({} when the
-    token is missing or Shopify refuses - the page then simply shows no stock number)."""
+    token is missing or Shopify refuses - the page then simply shows no stock number).
+    The same pass also fills LAST_SHOPIFY: "variant_price", "links" {SKU: (link, title, in stock)} of the products
+    customers can see, and "complete" (True only when EVERY page was read) - see ct_load_our_links, 2026-12-15."""
+    LAST_SHOPIFY.update(variant_price={}, links={}, complete=False)
     import shopify_create as sc                          # fixed token, or client id + secret (Dev Dashboard app)
     shop, ver = sc.SHOP, sc.API_VERSION
     if not shop or not sc.TOKEN:
@@ -3571,9 +3588,10 @@ def our_stock_numbers():
         log(f"[OUR-QTY] no Shopify token: {ex} -> no stock numbers")
         return {}
     url = f"https://{shop}/admin/api/{ver}/products.json"
-    params = {"limit": 250, "fields": "id,variants"}
+    params = {"limit": 250, "fields": "id,title,handle,status,published_at,variants"}
     qty, pages = {}, 0
-    LAST_SHOPIFY["variant_price"] = vprice = {}             # SKU -> variant price (read in the same pass, 2026-11-24)
+    links = LAST_SHOPIFY["links"]
+    vprice = LAST_SHOPIFY["variant_price"]                  # SKU -> variant price (read in the same pass, 2026-11-24)
     while url and pages < 200:
         try:
             r = requests.get(url, params=params, headers={"X-Shopify-Access-Token": token}, timeout=60)
@@ -3587,8 +3605,12 @@ def our_stock_numbers():
             log(f"[OUR-QTY] Shopify answered HTTP {r.status_code}: {r.text[:150]} -> stock numbers stop here")
             break
         for p in r.json().get("products", []):
+            # on the website = active + published on the Online Store (drafts and hidden products get no link)
+            on_site = p.get("status") == "active" and bool(p.get("published_at"))
             for v in p.get("variants", []):
                 sku = (v.get("sku") or "").strip().upper()
+                if sku and on_site and sku not in links:
+                    links[sku] = our_product_link(p, v, can_be_bought(v))
                 if sku and v.get("inventory_quantity") is not None:
                     qty[sku] = qty.get(sku, 0) + int(v["inventory_quantity"])   # same SKU twice -> added up
                 if sku and v.get("price") not in (None, "") and sku not in vprice:
@@ -3597,6 +3619,7 @@ def our_stock_numbers():
         nxt = re.search(r'<([^>]+)>;\s*rel="next"', r.headers.get("Link", ""))  # Shopify pages: Link header
         url, params = (nxt.group(1), None) if nxt else (None, None)
         time.sleep(0.5)
+    LAST_SHOPIFY["complete"] = not url                       # a next page is left = stopped early
     log(f"[OUR-QTY] {len(qty)} SKUs with a stock number ({pages} pages read from Shopify admin)")
     return qty
 
@@ -3713,15 +3736,10 @@ def save_our_shopify_prices(cur, wanted=None):
     return len(rows)
 
 
-def ct_load_our_links(only_brands=None):
-    """Read every product of our Shopify store (public products.json, 250 per page) and save
-    our_link + our_title in competitor_table, matched by SKU (Shopify variant SKU = French Inventories SKU).
-    only_brands = list of brand names -> only those brands' rows are changed (Brands page -> Refresh)."""
-    started = time.time()
-    summary = {"step": "load-our-links", "shopify_products": 0, "shopify_skus": 0, "linked": 0}
-    state["last_summary"] = summary
-    by_sku = {}
-    page = 1
+def our_public_links():
+    """({SKU: (link, title, in stock)}, complete?) from the PUBLIC products.json of our website (250 per page).
+    Only the second choice since 2026-12-15: the website can block our server (HTTP 403)."""
+    by_sku, products_read, page = {}, 0, 1
     while page <= 100:                                   # Shopify limit: 100 pages x 250 = 25,000 products
         r = None
         for wait in (0, 10, 30, 60):
@@ -3740,28 +3758,56 @@ def ct_load_our_links(only_brands=None):
             break
         if r is None or not r.ok:
             log(f"[OUR] page {page}: stopped (HTTP {getattr(r, 'status_code', '-')})")
-            break
-        products = r.json().get("products", [])
-        if not products:
-            break
+            return by_sku, False
+        try:
+            products = r.json().get("products", [])
+        except ValueError:                               # a "are you a robot" page instead of the list
+            log(f"[OUR] page {page}: stopped (the answer is not a product list)")
+            return by_sku, False
         for p in products:
-            variants = p.get("variants", [])
-            for v in variants:
+            for v in p.get("variants", []):
                 sku = (v.get("sku") or "").strip().upper()
-                if not sku:
-                    continue
-                url = f"{OUR_SITE}/products/{p.get('handle')}"
-                if len(variants) > 1:
-                    url += f"?variant={v.get('id')}"   # open the right size directly
-                # (link, name, in stock on fragrantsouq.com?) - Shopify "available" = can be bought now
-                by_sku[sku] = (url, (p.get("title") or "").strip(), bool(v.get("available")))
-        summary["shopify_products"] += len(products)
-        log(f"[OUR] page {page}: {len(products)} products (total {summary['shopify_products']}, {len(by_sku)} SKUs)")
+                if sku:
+                    by_sku[sku] = our_product_link(p, v, bool(v.get("available")))
+        products_read += len(products)
+        log(f"[OUR] page {page}: {len(products)} products (total {products_read}, {len(by_sku)} SKUs)")
         if len(products) < 250:
-            break
+            return by_sku, True
         page += 1
         time.sleep(1)
+    return by_sku, False
+
+
+def ct_load_our_links(only_brands=None):
+    """Read every product of our Shopify store and save our_link + our_title + our_stock (and stock number, UAE price)
+    in competitor_table, matched by SKU (Shopify variant SKU = French Inventories SKU).
+    only_brands = list of brand names -> only those brands' rows are changed (Brands page -> Refresh).
+
+    2026-12-15 (user: "on saturday the product shows not on fragrantsouq even the product is present in website"):
+    on 12 Dec the public website answered HTTP 403 on page 1 and ALL links were wiped. Now:
+      - the links come from the Shopify ADMIN API (same pass as the stock numbers); public list = second choice
+      - old links / stock numbers are only cleared after a COMPLETE read; otherwise they stay and the summary
+        has "error" (the daily job then tries again)."""
+    started = time.time()
+    summary = {"step": "load-our-links", "links_from": "Shopify admin", "shopify_skus": 0, "linked": 0}
+    state["last_summary"] = summary
+    qty = our_stock_numbers()                            # stock NUMBER (Shopify admin) -> our_stock_qty
+    qty_ok = LAST_SHOPIFY["complete"]
+    by_sku, links_ok = LAST_SHOPIFY["links"], qty_ok
+    if not (links_ok and by_sku):
+        log("[OUR] links not read from Shopify admin -> trying the public website")
+        summary["links_from"] = "public website"
+        by_sku, links_ok = our_public_links()
+    links_ok = bool(links_ok and by_sku)                 # an empty list is never believed
     summary["shopify_skus"] = len(by_sku)
+    problems = []
+    if not links_ok:
+        problems.append("links not read completely, old links kept")
+    if not qty_ok:
+        problems.append("stock numbers not read completely, old numbers kept")
+    if problems:
+        summary["error"] = "; ".join(problems)
+        log(f"[OUR] {summary['error']}")
 
     conn = pg_conn()
     cur = conn.cursor()
@@ -3769,9 +3815,9 @@ def ct_load_our_links(only_brands=None):
         cur.execute(CT_CREATE)
         wanted = [b.strip().lower() for b in only_brands] if only_brands else None
         brand_sql = " AND LOWER(TRIM(c.brand)) = ANY(%s)" if wanted else ""
-        cur.execute("UPDATE competitor_table c SET our_link = NULL, our_title = NULL, our_stock = NULL WHERE TRUE"
-                    + brand_sql, [wanted] if wanted else [])
-        if by_sku:
+        if links_ok:
+            cur.execute("UPDATE competitor_table c SET our_link = NULL, our_title = NULL, our_stock = NULL WHERE TRUE"
+                        + brand_sql, [wanted] if wanted else [])
             rows = [(k, u, t, st) for k, (u, t, st) in by_sku.items()]
             sql = """UPDATE competitor_table c SET our_link = v.url, our_title = v.title, our_stock = v.stock
                      FROM (VALUES %s) AS v(sku, url, title, stock)
@@ -3779,8 +3825,7 @@ def ct_load_our_links(only_brands=None):
             if wanted:                                # only these brands (values are quoted by mogrify)
                 sql += cur.mogrify(brand_sql, [wanted]).decode().replace("%", "%%")   # % in a name stays literal
             execute_values(cur, sql, rows, page_size=1000)
-        qty = our_stock_numbers()                        # stock NUMBER (Shopify admin) -> our_stock_qty
-        if qty:
+        if qty and qty_ok:
             cur.execute("UPDATE competitor_table c SET our_stock_qty = NULL WHERE TRUE" + brand_sql,
                         [wanted] if wanted else [])
             qsql = """UPDATE competitor_table c SET our_stock_qty = v.qty FROM (VALUES %s) AS v(sku, qty)
@@ -3789,7 +3834,9 @@ def ct_load_our_links(only_brands=None):
                 qsql += cur.mogrify(brand_sql, [wanted]).decode().replace("%", "%%")
             execute_values(cur, qsql, list(qty.items()), page_size=1000)
             summary["stock_numbers"] = len(qty)
+        if qty:
             summary["our_prices_changed"] = save_our_shopify_prices(cur, wanted)   # our UAE price = Shopify
+        if links_ok:
             out = sum(1 for _, _, st in by_sku.values() if not st)
             log(f"[OUR] {out} of {len(by_sku)} SKUs are OUT OF STOCK on fragrantsouq.com")
         cur.execute("SELECT COUNT(*), COUNT(our_link) FROM competitor_table")
@@ -4090,18 +4137,25 @@ threading.Thread(target=start_jobs, daemon=True).start()
 # OUR_SYNC_TIME India (before Run 2 at 07:00) = ct_load_our_links (our_link, stock numbers, OUR UAE PRICE). Waits while
 # another job holds run_lock. Saved day in app_settings 'our_shopify_sync' (a restart does not run it twice).
 # Render env OUR_SHOPIFY_SYNC=off = off (test site: off unless OUR_SHOPIFY_SYNC=on). Log [OUR-SYNC].
+# 2026-12-15: a failed / incomplete read no longer counts as done - tried again every OUR_SYNC_RETRY_MIN minutes, at
+# most OUR_SYNC_TRIES times a day. Every try is one row in ops.job_runs (job 'load_our_links', error = what failed).
 OUR_SYNC_TIME = "06:30"
+OUR_SYNC_RETRY_MIN = 30
+OUR_SYNC_TRIES = 6
 
 
 def our_shopify_scheduler():
     import json                                              # (app.py has no module-level json import)
     import daily_update as du
     time.sleep(90)                                           # let the website start first
+    day, tries, next_try = None, 0, 0                        # tries of today; next_try = time.time() of the next one
     while True:
         try:
             now = du.india_now()
             today = now.date().isoformat()
-            if now.strftime("%H:%M") >= OUR_SYNC_TIME:
+            if day != today:
+                day, tries, next_try = today, 0, 0
+            if now.strftime("%H:%M") >= OUR_SYNC_TIME and tries < OUR_SYNC_TRIES and time.time() >= next_try:
                 c = pg_conn()
                 try:
                     done = du.read_setting(c.cursor(), "our_shopify_sync")
@@ -4110,18 +4164,28 @@ def our_shopify_scheduler():
                     c.close()
                 if done != today and run_lock.acquire(blocking=False):
                     try:
-                        log(f"[OUR-SYNC] {today}: our links + stock + UAE price from Shopify")
-                        res = ct_load_our_links()
-                        log(f"[OUR-SYNC] done: {json.dumps(res, default=str)[:300]}")
-                        c = pg_conn()
-                        try:
-                            cur = c.cursor()
-                            cur.execute("""INSERT INTO app_settings (key, value, updated_by) VALUES ('our_shopify_sync', %s,
-                                           'our_shopify_scheduler') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
-                                           updated_at = NOW()""", (today,))
-                            c.commit()
-                        finally:
-                            c.close()
+                        tries, next_try = tries + 1, time.time() + OUR_SYNC_RETRY_MIN * 60
+                        log(f"[OUR-SYNC] {today}: our links + stock + UAE price from Shopify (try {tries})")
+                        with job_log.Job("load_our_links", trigger="schedule", connect=pg_conn) as run:
+                            res = ct_load_our_links()
+                            run.stats.update(res)
+                            if res.get("error"):
+                                run.finish("partial", error=res["error"])
+                        if res.get("error"):
+                            log(f"[OUR-SYNC] NOT complete: {res['error']} -> " + (
+                                f"trying again in {OUR_SYNC_RETRY_MIN} minutes" if tries < OUR_SYNC_TRIES
+                                else "no more tries today"))
+                        else:
+                            log(f"[OUR-SYNC] done: {json.dumps(res, default=str)[:300]}")
+                            c = pg_conn()
+                            try:
+                                cur = c.cursor()
+                                cur.execute("""INSERT INTO app_settings (key, value, updated_by) VALUES ('our_shopify_sync',
+                                               %s, 'our_shopify_scheduler') ON CONFLICT (key) DO UPDATE
+                                               SET value = EXCLUDED.value, updated_at = NOW()""", (today,))
+                                c.commit()
+                            finally:
+                                c.close()
                     finally:
                         run_lock.release()
                 elif done != today:
