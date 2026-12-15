@@ -47,6 +47,7 @@ import json
 import time
 import argparse
 import subprocess
+import urllib.request
 from datetime import datetime, date, timedelta
 
 import requests
@@ -1007,6 +1008,45 @@ def chrome(pw):
     raise RuntimeError("could not start / connect to Chrome on port 9222")
 
 
+def chrome_open():
+    """True when the scraper Chrome answers on port 9222."""
+    try:
+        with urllib.request.urlopen(CDP_URL + "/json/version", timeout=5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def ensure_chrome():
+    """Open the scraper Chrome when it is closed. True when it is ready.
+    2026-12-15 (user: "solve these errors" - Oud Elite / Reef failed): only the French Fragrance part opened Chrome,
+    and that part is off since 24 Nov. So with Chrome closed, every whole list failed."""
+    if chrome_open():
+        return True
+    log(f"[CHROME] Not running -> starting Chrome ({CHROME_PROFILE})")
+    try:
+        subprocess.Popen([CHROME_EXE, "--remote-debugging-port=9222", f"--user-data-dir={CHROME_PROFILE}"])
+    except OSError as ex:
+        log(f"[CHROME] Could not start Chrome: {ex}")
+        return False
+    for _ in range(30):
+        time.sleep(2)
+        if chrome_open():
+            log("[CHROME] Started and ready")
+            return True
+    log("[CHROME] Chrome did not answer on port 9222 - check CHROME_EXE / CHROME_PROFILE")
+    return False
+
+
+def short_error(stderr):
+    """The useful line of a scraper's error output, for the Automate page (not the last 200 characters)."""
+    if "ECONNREFUSED" in (stderr or ""):
+        return "the scraper Chrome was closed (port 9222)"
+    lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip(" =")]
+    named = [ln for ln in lines if re.match(r"[\w.]*(Error|Exception|Exit)\b.*:", ln)]   # "ValueError: ..."
+    return ((named or lines or ["no error text"])[-1])[:200]
+
+
 # ---------------------------------------------------------------- RUN 2 scheduler (inside the website on Render)
 def india_now():
     """Current India time (Render's clock is UTC; the website's own clock is not changed)."""
@@ -1205,6 +1245,14 @@ def run_pc_lists(state, force=False):
             log(f"[PC-LIST] {scraper} not found next to daily_update.py -> {label} skipped")
             continue
         log(f"\n[PC-LIST] ===== {label}: whole product list in your Chrome ({scraper}) =====")
+        if not ensure_chrome():                          # nothing can be read -> shown as failed, tried again next day
+            res = {"exit": 1, "minutes": 0, "new_added": 0, "date": date.today().isoformat(),
+                   "error": "the scraper Chrome could not be opened on the PC"}
+            state.setdefault("pc_lists", {})[label] = res
+            state.setdefault("weekly_results", {})[label] = res
+            write_state(state)
+            log(f"[PC-LIST] {label}: ERROR {res['error']}")
+            continue
         started = time.time()
         before_id = max_row_id(table)                    # everything above this after the download = new products
         if RUN2_ONLY_PRICE_STOCK:
@@ -1216,7 +1264,7 @@ def run_pc_lists(state, force=False):
             log(f"[PC-LIST] {scraper}: {ln}")
         res = {"exit": p.returncode, "minutes": round((time.time() - started) / 60, 1), "last_line": tail[-1:]}
         if p.returncode != 0:
-            res["error"] = f"{scraper} failed: {(p.stderr or '').strip()[-200:]}"
+            res["error"] = f"{scraper} failed: {short_error(p.stderr)}"
             log(f"[PC-LIST] {res['error']}")
         n_new = remove_new_products(table, label, before_id)
         res.update({"new_added": n_new, "new_after_id": before_id or 0, "date": date.today().isoformat()})
