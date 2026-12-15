@@ -158,6 +158,9 @@ def main():
             # 2026-12-07: 0 products = the download failed. End with an error so daily_update.py shows ERROR,
             # skips the matching and tries again the next working day (before, it said "finished" for 5 weeks).
             raise SystemExit("[ERROR] 0 products saved - Niche Gallerie download failed")
+        if not complete:
+            # 2026-12-15: Cloudflare blocked page 6 -> 100 of ~6000 products read, but it was shown with a green tick
+            raise SystemExit(f"[ERROR] only {saved} products read, then the shop blocked or stopped answering - not complete")
 
 
 if __name__ == "__main__":
