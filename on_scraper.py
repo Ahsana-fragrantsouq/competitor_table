@@ -117,7 +117,8 @@ def main():
         except Exception as ex:
             log(f"[CHROME] Could not connect to Chrome at {CDP_URL}: {ex}")
             log("[CHROME] Start Chrome first with the command at the top of this file.")
-            return
+            # 2026-12-15: was "return" = counted as a good run (green tick) although nothing was read
+            raise SystemExit("[ERROR] the scraper Chrome was closed (port 9222) - nothing read")
         ctx = browser.contexts[0]
         page = ctx.new_page()
         log("[CHROME] Connected - a new tab is used for Ounass")

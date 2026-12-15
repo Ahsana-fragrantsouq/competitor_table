@@ -32,10 +32,12 @@ nichegallerie_bp = Blueprint("nichegallerie", __name__)
 
 NG_SITE = "https://nichegallerie.com"
 NG_API = NG_SITE + "/wp-json/wc/store/v1/products"    # WooCommerce Store API (public)
-NG_PER_PAGE = 100
+# 2026-12-08 (user tested by hand: per_page=100 -> "Sorry, you have been blocked" by Cloudflare, per_page=20 works):
+# 20 products per page. About 6000 products = 300 pages, so the page limit is raised from 300 to 600.
+NG_PER_PAGE = 20
 NG_CURRENCY = "currency=AED&wmc-currency=AED"         # ask the currency plugin for AED prices
-NG_TO_AED = {"USD": 3.6725, "SAR": 0.9793}            # fallback when the site still answers in another currency                                     # WooCommerce maximum per request
-NG_MAX_PAGES = 300
+NG_TO_AED = {"USD": 3.6725, "SAR": 0.9793}            # fallback when the site still answers in another currency
+NG_MAX_PAGES = 600
 NG_DELAY = 1.0                                        # seconds between requests (be gentle)
 NG_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
