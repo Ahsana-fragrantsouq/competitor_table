@@ -136,6 +136,11 @@
     .editor .full { grid-column: 1 / -1; }
     .editor label { margin-bottom: 4px; font-size: 12px; }
     .editor input { height: 42px; font-size: 15px; }
+    /* Brand: text box + button that opens the list of our brands */
+    .brand-cell { display: flex; gap: 6px; }
+    .brand-cell input { flex: 1; min-width: 0; }
+    .brand-cell select { flex: 0 0 42px; width: 42px; height: 42px; padding: 0 4px 0 20px; font-size: 16px; border-radius: 10px;
+                         background: var(--field); color: var(--text); border: 1px solid var(--line); }
     .editor input.changed { border-color: var(--gold); }
 
     .w3-foot {
@@ -655,7 +660,28 @@ const AUTOCOMPLETE_FIELDS = ['concentration', 'gender', 'condition'];
 
 let review = null;   // { shopName, imageUrl, original: [...], current: [...], ticked: [...], saved: {index: snapshot} }
 
-// Load Concentration / Gender / Condition suggestions once
+// (2026-12-15, user: "add Option for selecting brand from list instead of typing"):
+// the arrow next to the Brand box opens the list of all our brands; the box can still be typed in.
+let brandOptions = '';   // <option>s of the brand list (empty until loaded)
+function fillBrandList(select) {
+  select.innerHTML = '<option value="">Select a brand</option>' + brandOptions;
+  select.hidden = !brandOptions;
+}
+$('itemList').addEventListener('focusin', (e) => {       // list opens at the brand that is in the box now
+  if (!e.target.classList.contains('brand-pick')) return;
+  const now = e.target.previousElementSibling.value.trim().toLowerCase();
+  const hit = Array.from(e.target.options).find((o) => o.value.toLowerCase() === now);
+  e.target.value = hit ? hit.value : '';
+});
+$('itemList').addEventListener('change', (e) => {        // brand chosen -> into the Brand box
+  if (!e.target.classList.contains('brand-pick') || !e.target.value) return;
+  const box = e.target.previousElementSibling;
+  log('review', `Brand from the list: "${box.value}" -> "${e.target.value}"`);
+  box.value = e.target.value;
+  box.dispatchEvent(new Event('input', { bubbles: true }));   // same as typing: card title, Edited tag, Save button
+});
+
+// Load Concentration / Gender / Condition suggestions + the brand list once
 (async function loadFieldOptions() {
   try {
     const res = await fetch('/extractor/api/field-options');
@@ -664,6 +690,9 @@ let review = null;   // { shopName, imageUrl, original: [...], current: [...], t
     AUTOCOMPLETE_FIELDS.forEach((f) => {
       $(`${f}Options`).innerHTML = (opts[f] || []).map((v) => `<option value="${esc(v)}"></option>`).join('');
     });
+    brandOptions = (opts.brand || []).map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    document.querySelectorAll('.brand-pick').forEach(fillBrandList);   // results already on screen
+    log('review', `Brand list loaded: ${(opts.brand || []).length} brands`);
     log('review', 'Field suggestions loaded:', AUTOCOMPLETE_FIELDS.map((f) => `${f} ${(opts[f] || []).length}`).join(', '));
   } catch (err) { warn('review', 'Field suggestions failed (typing still works):', err.message); }
 })();
@@ -716,14 +745,16 @@ function renderItems() {
         </div>
         <div class="editor" id="editor-${i}" hidden>
           ${FIELDS.map((f) => `
-            <div class="${f === 'name' ? 'full' : ''}">
+            <div class="${f === 'name' || f === 'brand' ? 'full' : ''}">
               <label for="f-${i}-${f}">${FIELD_LABELS[f]}</label>
-              <input type="text" id="f-${i}-${f}" data-i="${i}" data-f="${f}" value="${esc(review.current[i][f])}"
-                     autocomplete="off"${AUTOCOMPLETE_FIELDS.includes(f) ? ` list="${f}Options"` : ''}>
+              ${f === 'brand' ? '<div class="brand-cell">' : ''}<input type="text" id="f-${i}-${f}" data-i="${i}" data-f="${f}" value="${esc(review.current[i][f])}"
+                     autocomplete="off"${AUTOCOMPLETE_FIELDS.includes(f) ? ` list="${f}Options"` : ''}>${f === 'brand'
+                ? '<select class="brand-pick" aria-label="Select a brand from the list"></select></div>' : ''}
             </div>`).join('')}
         </div>
       </div>`;
   }).join('');
+  list.querySelectorAll('.brand-pick').forEach(fillBrandList);
   review.original.forEach((_, i) => updateCard(i));
   refreshSaveButton();
 }

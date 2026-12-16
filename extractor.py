@@ -643,7 +643,8 @@ def admin_data():
 # ============================================================ SECTION 7: actions behind the buttons
 @extractor_bp.route("/api/field-options")
 def api_field_options():
-    """Choices for Concentration / Gender / Condition: Item Master choices + every value used before."""
+    """Choices for Concentration / Gender / Condition: Item Master choices + every value used before.
+    Brand: every brand of our Brands list (core.brands)."""
     conn = _conn()
     try:
         cur = conn.cursor()
@@ -657,6 +658,10 @@ def api_field_options():
             cur.execute(f"SELECT DISTINCT {column} FROM extractor.items WHERE COALESCE({column}, '') <> ''")
             values |= {r[0] for r in cur.fetchall()}
             out[field] = sorted(values, key=str.lower)[:200]
+        # (2026-12-15, user: "in photo extractor scanning result before saving add Option for selecting
+        # brand from list instead of typing"): all our brands, for the list next to the Brand box
+        cur.execute("SELECT name::text FROM core.brands WHERE btrim(name::text) <> ''")
+        out["brand"] = sorted((r[0] for r in cur.fetchall()), key=str.lower)
         return jsonify(out), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 502
