@@ -18,6 +18,14 @@ competitor links, bundles + Item Master; done AS user 'claude'; ask before every
   Add new link, Bundles, Item Master Edit) as that user -> same checks, Shopify / Airtable steps and logs ([MCP-WRITE]).
   Disable user 'claude' or set MCP_WRITE=off = no more changes at once. Change tools are marked readOnlyHint false +
   destructiveHint true -> claude.ai asks the person before each call (keep 'Ask' in the connector's Permissions tab).
+SIGN-IN WITH REFRESH TOKEN (2026-12-16, user: "implement refresh token for MSP connector"): a 2nd way to connect, next to
+the key address (which keeps working exactly as before). Connector address WITHOUT the key:
+      https://competitor-table.onrender.com/mcp
+  claude.ai opens our 'Allow' page, a website ADMIN logs in and presses Allow. claude.ai then gets an access token (1 hour)
+  + a refresh token, and swaps the refresh token for a new pair by itself -> nobody has to sign in again (only after
+  REFRESH_DAYS days without any use). Saved (hashed, never readable) in table mcp_oauth_tokens, so a deploy does not
+  sign anyone out. Everything stops at once when: MCP_TOKEN gets a new value, or the admin who pressed Allow is disabled,
+  removed or no longer admin.
 Safety (reading): every question runs in a READ-ONLY database session (the database itself refuses any change), results are
 capped (MAX_ROWS), the token is compared in constant time and never written to our log (log tag [MCP]).
 Transport: MCP "Streamable HTTP", plain JSON answers (no SSE stream): POST JSON-RPC -> initialize, tools/list,
@@ -29,18 +37,24 @@ Where things are (change them here):
   SECTION 3  tools      -> search_products, get_product, price_gaps, list_shops, search_shop, list_bundles,
                            run_status  (TOOLS = name -> description, input schema, function)
   SECTION 4  JSON-RPC   -> POST /mcp and /mcp/<token>
+  SECTION 4b sign-in    -> /mcp/oauth/register, /authorize, /token (access + refresh tokens)
   SECTION 5  hooks      -> init(connect)
 """
 
+import base64
+import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
+import threading
 from datetime import date, datetime
 from decimal import Decimal
+from urllib.parse import quote, urlencode
 
 import psycopg2.extras
-from flask import Blueprint, request, jsonify, Response, current_app
+from flask import Blueprint, request, jsonify, Response, current_app, g, redirect, render_template_string, session
 
 mcp_bp = Blueprint("mcp_server", __name__)
 
@@ -525,14 +539,17 @@ if MCP_WRITE:
 
 # ============================================================ SECTION 4: JSON-RPC over HTTP (Streamable HTTP, JSON only)
 def _authorized(path_token):
-    """Token from the address (/mcp/<token>) or the Authorization: Bearer header. Endpoint OFF when not set."""
+    """Token from the address (/mcp/<token>) or the Authorization: Bearer header (the key, or an access token from the
+    sign-in, SECTION 4b). Endpoint OFF when not set."""
     if not MCP_TOKEN:
         return False
     given = path_token or ""
     h = request.headers.get("Authorization") or ""
     if not given and h.lower().startswith("bearer "):
         given = h[7:].strip()
-    return bool(given) and hmac.compare_digest(given.encode(), MCP_TOKEN.encode())
+    if given and hmac.compare_digest(given.encode(), MCP_TOKEN.encode()):
+        return True
+    return not path_token and _access_ok(given)       # 2026-12-16: signed in (access token), header only
 
 
 def _result(mid, result):
@@ -586,7 +603,10 @@ def _handle(msg):
 def mcp_endpoint(token=None):
     if not _authorized(token):
         log(f"[MCP] refused {request.method}: {'MCP_TOKEN not set in Render' if not MCP_TOKEN else 'wrong / no key'}")
-        return jsonify({"error": "unauthorized"}), 401
+        resp = jsonify({"error": "unauthorized"})
+        if MCP_TOKEN and token is None:               # 2026-12-16: tells claude.ai where to sign in / refresh
+            resp.headers["WWW-Authenticate"] = f'Bearer resource_metadata="{_base()}{RESOURCE_META}"'
+        return resp, 401
     if request.method != "POST":                      # no server-sent event stream / sessions
         return Response(status=405, headers={"Allow": "POST"})
     body = request.get_json(silent=True)
@@ -597,6 +617,280 @@ def mcp_endpoint(token=None):
         return (jsonify(answers), 200) if answers else Response(status=202)
     ans = _handle(body)
     return (jsonify(ans), 200) if ans is not None else Response(status=202)
+
+
+# ============================================================ SECTION 4b: sign-in with access + refresh token (OAuth)
+# 2026-12-16 (user: "implement refresh token for MSP connector"). Standard MCP sign-in: OAuth 2.1 code + PKCE.
+# All addresses are under /mcp/ or /.well-known/, which auth.py / app.py already leave to this file. The general
+# /.well-known/oauth-... addresses stay 404 on purpose: the old connector (/mcp/<key>) must keep seeing "no sign-in".
+ACCESS_SECONDS = 3600                            # access token: 1 hour
+REFRESH_DAYS = 60                                # refresh token: days without use before a new sign-in is needed
+CODE_SECONDS = 300                               # time between pressing Allow and claude.ai picking up the tokens
+REUSE_GRACE = 60                                 # seconds an already used refresh token may be repeated (lost answer)
+ISSUER_PATH = "/mcp/oauth"
+RESOURCE_META = "/.well-known/oauth-protected-resource/mcp"
+REDIRECTS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")   # only Claude
+CLIENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+TOKENS_CREATE = """
+CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+    token_hash  TEXT PRIMARY KEY,               -- the token itself is never saved
+    kind        TEXT NOT NULL,                  -- 'code', 'access' or 'refresh'
+    family      TEXT NOT NULL,                  -- one sign-in = one family (all its tokens can be stopped together)
+    client_id   TEXT NOT NULL,
+    username    TEXT NOT NULL,                  -- website admin who pressed Allow
+    redirect_uri TEXT,                          -- code only
+    challenge   TEXT,                           -- code only (PKCE)
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at  TIMESTAMPTZ NOT NULL,
+    used_at     TIMESTAMPTZ                     -- code / refresh: when it was swapped
+)"""
+ADMIN_ROLES = ("admin", "main_admin")             # who may press Allow (main_admin = Super admin, role management)
+_table_lock = threading.Lock()
+_table_ready = False
+
+
+def _base():
+    """https://our-site (Render passes the request on as http, the real scheme is in X-Forwarded-Proto)."""
+    proto = (request.headers.get("X-Forwarded-Proto") or request.scheme).split(",")[0].strip()
+    return f"{proto}://{request.host}"
+
+
+def _oauth_db():
+    """(connection, dict cursor) that may write; makes the table once."""
+    global _table_ready
+    conn = _hooks["connect"]()
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        with _table_lock:
+            if not _table_ready:
+                cur.execute(TOKENS_CREATE)
+                conn.commit()
+                _table_ready = True
+        return conn, cur
+    except Exception:
+        conn.close()
+        raise
+
+
+def _hash(token):
+    """Hash with MCP_TOKEN as key -> a new MCP_TOKEN makes every saved token worthless."""
+    return hmac.new(MCP_TOKEN.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+def _new_token(cur, kind, seconds, family, client_id, username, redirect_uri=None, challenge=None):
+    token = f"fs_{kind}_{secrets.token_urlsafe(32)}"
+    cur.execute("INSERT INTO mcp_oauth_tokens (token_hash, kind, family, client_id, username, redirect_uri, challenge, "
+                "expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW() + %s * INTERVAL '1 second')",
+                (_hash(token), kind, family, client_id, username, redirect_uri, challenge, seconds))
+    return token
+
+
+def _still_admin(username):
+    """True / False = the person who pressed Allow is (not) an active admin; None = not found or database not read."""
+    import auth                                       # its own lookup: works before and after the logins move
+    u = auth.db_user(username)
+    return bool(u.get("active") and u.get("role") in ADMIN_ROLES) if u else None
+
+
+def _access_ok(token):
+    """True when this is a valid, not expired access token of a sign-in."""
+    if not token.startswith("fs_access_"):            # anything else: no database question at all
+        return False
+    conn, cur = _oauth_db()
+    try:
+        cur.execute("SELECT username FROM mcp_oauth_tokens WHERE token_hash = %s AND kind = 'access' "
+                    "AND expires_at > NOW()", (_hash(token),))
+        t = cur.fetchone()
+    finally:
+        conn.close()
+    return bool(t and _still_admin(t["username"]))
+
+
+def _oauth_json(data, status=200):
+    resp = jsonify(data)
+    resp.status_code = status
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _oauth_error(code, why, status=400):
+    log(f"[MCP-LOGIN] {request.path}: {code} - {why}")
+    return _oauth_json({"error": code, "error_description": why}, status)
+
+
+def _resource_ok(value):
+    return not value or value.rstrip("/") == _base() + "/mcp"
+
+
+@mcp_bp.route(RESOURCE_META)
+def oauth_resource_meta():
+    if not MCP_TOKEN:
+        return jsonify({"error": "not found"}), 404
+    return _oauth_json({"resource": _base() + "/mcp", "authorization_servers": [_base() + ISSUER_PATH],
+                        "bearer_methods_supported": ["header"]})
+
+
+@mcp_bp.route("/.well-known/oauth-authorization-server" + ISSUER_PATH)
+def oauth_server_meta():
+    if not MCP_TOKEN:
+        return jsonify({"error": "not found"}), 404
+    iss = _base() + ISSUER_PATH
+    return _oauth_json({"issuer": iss, "authorization_endpoint": iss + "/authorize", "token_endpoint": iss + "/token",
+                        "registration_endpoint": iss + "/register", "response_types_supported": ["code"],
+                        "grant_types_supported": ["authorization_code", "refresh_token"],
+                        "token_endpoint_auth_methods_supported": ["none"],
+                        "code_challenge_methods_supported": ["S256"]})
+
+
+@mcp_bp.route(ISSUER_PATH + "/register", methods=["POST"])
+def oauth_register():
+    """claude.ai introduces itself and gets a client id. Nothing is saved: only Claude's own addresses (REDIRECTS) can
+    ever receive a code, and an admin still has to press Allow."""
+    if not MCP_TOKEN:
+        return _oauth_error("temporarily_unavailable", "MCP is off", 503)
+    body = request.get_json(silent=True)
+    uris = body.get("redirect_uris") if isinstance(body, dict) else None
+    if not isinstance(uris, list) or not uris or any(u not in REDIRECTS for u in uris):
+        return _oauth_error("invalid_redirect_uri", "only Claude's own callback addresses are allowed")
+    return _oauth_json({"client_id": "fs-" + secrets.token_urlsafe(16), "redirect_uris": uris,
+                        "client_name": str(body.get("client_name") or "Claude")[:100],
+                        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                        "token_endpoint_auth_method": "none"}, 201)
+
+
+ALLOW_HTML = """<!doctype html><html><head><title>Connect Claude</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+ body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#1c1b19;
+      color:#f2efe9;font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
+ .box{max-width:400px;margin:20px;background:#252420;border:1px solid #3a3833;border-radius:16px;padding:28px}
+ h1{font-size:22px;margin:0 0 10px} p{color:#a9a397;font-size:14px;line-height:1.5}
+ button{width:100%;margin-top:12px;border:0;border-radius:10px;padding:13px;font-size:16px;font-weight:700;cursor:pointer;
+        background:#3a3833;color:#f2efe9}
+ button.yes{background:#f2d675;color:#1c1b19}
+</style></head><body><div class="box">
+{% if error %}<h1>Cannot connect</h1><p>{{ error }}</p>{% else %}
+<h1>Connect Claude?</h1>
+<p>You are logged in as <b>{{ user }}</b>. Claude will be able to read the competitor table{% if write %} and
+<b>change prices, stock, links, bundles and items in the LIVE store</b>{% endif %}.</p>
+<p>Only press Allow if you have just added this connector in Claude yourself.</p>
+<form method="post" action="{{ action }}">
+{% for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<button class="yes" name="answer" value="allow">Allow</button>
+<button name="answer" value="cancel">Cancel</button>
+</form>{% endif %}
+</div></body></html>"""
+
+
+def _allow_page(status=200, **kw):
+    resp = Response(render_template_string(ALLOW_HTML, **kw), status=status, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store"
+    # like app.SECURITY_HEADERS but without form-action: after Allow the browser must be able to go on to claude.ai
+    resp.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    return resp
+
+
+@mcp_bp.route(ISSUER_PATH + "/authorize", methods=["GET", "POST"])
+def oauth_authorize():
+    """The 'Connect Claude?' page. Only a logged-in website ADMIN can press Allow."""
+    if not MCP_TOKEN:
+        return _allow_page(503, error="The connector is switched off (MCP_TOKEN is not set in Render).")
+    src = request.form if request.method == "POST" else request.args
+    a = {k: src.get(k) or "" for k in ("response_type", "client_id", "redirect_uri", "state", "code_challenge",
+                                       "code_challenge_method", "resource")}
+    if a["redirect_uri"] not in REDIRECTS or not CLIENT_RE.match(a["client_id"]):
+        return _allow_page(400, error="This request does not come from Claude.")
+
+    def back(**out):                                  # back to claude.ai with the code or an error
+        if a["state"]:
+            out["state"] = a["state"]
+        return redirect(a["redirect_uri"] + "?" + urlencode(out))
+
+    if a["response_type"] != "code":
+        return back(error="unsupported_response_type")
+    if a["code_challenge_method"] != "S256" or not re.match(r"^[A-Za-z0-9_-]{43}$", a["code_challenge"]):
+        return back(error="invalid_request", error_description="PKCE S256 is required")
+    if not _resource_ok(a["resource"]):
+        return back(error="invalid_target")
+    if not g.get("user"):                             # login page first, then back here
+        return redirect("/login?next=" + quote(request.path + "?" + urlencode(a), safe="/"))
+    if g.get("role") not in ADMIN_ROLES:
+        return _allow_page(403, error=f"You are logged in as '{g.user}'. Only an admin can connect Claude.")
+    if request.method == "GET":
+        session["mcp_allow"] = secrets.token_urlsafe(24)   # proves that Allow was pressed on OUR page
+        return _allow_page(user=g.user, write=MCP_WRITE, action=request.path,
+                           fields={**a, "check": session["mcp_allow"]})
+    check = session.pop("mcp_allow", None)
+    if not check or not hmac.compare_digest(check.encode(), (src.get("check") or "").encode()):
+        return _allow_page(400, error="This page is too old. Please start again from Claude.")
+    if src.get("answer") != "allow":
+        log(f"[MCP-LOGIN] {g.user} pressed Cancel")
+        return back(error="access_denied")
+    conn, cur = _oauth_db()
+    try:
+        code = _new_token(cur, "code", CODE_SECONDS, secrets.token_hex(16), a["client_id"], g.user,
+                          a["redirect_uri"], a["code_challenge"])
+        conn.commit()
+    finally:
+        conn.close()
+    log(f"[MCP-LOGIN] {g.user} pressed Allow")
+    return back(code=code)
+
+
+@mcp_bp.route(ISSUER_PATH + "/token", methods=["POST"])
+def oauth_token():
+    """code -> access + refresh token, and refresh token -> NEW access + refresh token."""
+    if not MCP_TOKEN:
+        return _oauth_error("temporarily_unavailable", "MCP is off", 503)
+    try:
+        return _swap(request.form)
+    except Exception as ex:                           # database away: NOT invalid_grant, or Claude drops its token
+        return _oauth_error("temporarily_unavailable", f"try again ({type(ex).__name__})", 503)
+
+
+def _swap(f):
+    kind = {"authorization_code": "code", "refresh_token": "refresh"}.get(f.get("grant_type"))
+    if not kind:
+        return _oauth_error("unsupported_grant_type", "use authorization_code or refresh_token")
+    if not _resource_ok(f.get("resource")):
+        return _oauth_error("invalid_target", "wrong resource")
+    given = f.get("code" if kind == "code" else "refresh_token") or ""
+    conn, cur = _oauth_db()
+    try:
+        # FOR UPDATE: two requests with the same token wait for each other
+        cur.execute("SELECT *, expires_at <= NOW() AS expired, EXTRACT(EPOCH FROM NOW() - used_at) AS used_ago "
+                    "FROM mcp_oauth_tokens WHERE token_hash = %s AND kind = %s FOR UPDATE",
+                    (_hash(given), kind))
+        t = cur.fetchone()
+        if not t or t["expired"] or t["client_id"] != f.get("client_id"):
+            return _oauth_error("invalid_grant", f"{kind} token unknown or expired - sign in again")
+        admin = _still_admin(t["username"])
+        if admin is None:                             # could be a database hiccup -> Claude keeps its token and retries
+            return _oauth_error("temporarily_unavailable", f"could not read user '{t['username']}'", 503)
+        if not admin:
+            return _oauth_error("invalid_grant", f"'{t['username']}' is no longer an active admin")
+        if t["used_at"] is not None and (kind == "code" or t["used_ago"] > REUSE_GRACE):
+            # an old token comes back = maybe stolen -> stop the whole sign-in
+            cur.execute("DELETE FROM mcp_oauth_tokens WHERE family = %s", (t["family"],))
+            conn.commit()
+            return _oauth_error("invalid_grant", f"{kind} token was already used - sign-in stopped, sign in again")
+        if kind == "code":
+            made = base64.urlsafe_b64encode(hashlib.sha256((f.get("code_verifier") or "").encode()).digest())
+            if f.get("redirect_uri") != t["redirect_uri"] or not hmac.compare_digest(made.rstrip(b"="),
+                                                                                     t["challenge"].encode()):
+                return _oauth_error("invalid_grant", "redirect_uri or code_verifier does not match")
+        cur.execute("UPDATE mcp_oauth_tokens SET used_at = COALESCE(used_at, NOW()) WHERE token_hash = %s",
+                    (t["token_hash"],))
+        who = (t["family"], t["client_id"], t["username"])
+        access = _new_token(cur, "access", ACCESS_SECONDS, *who)
+        refresh = _new_token(cur, "refresh", REFRESH_DAYS * 86400, *who)
+        cur.execute("DELETE FROM mcp_oauth_tokens WHERE expires_at < NOW() - INTERVAL '1 day'")      # tidy up
+        conn.commit()
+    finally:
+        conn.close()                                  # not committed = nothing changed
+    log(f"[MCP-LOGIN] new tokens for {t['username']} ({'sign-in' if kind == 'code' else 'refresh'})")
+    return _oauth_json({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS,
+                        "refresh_token": refresh})
 
 
 # ============================================================ SECTION 5: hooks
