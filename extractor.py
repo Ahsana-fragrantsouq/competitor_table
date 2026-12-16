@@ -43,6 +43,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -350,12 +351,15 @@ def insert_item(cur, batch_id, raw, f):
 
 # Copied items whose old SKU is not (yet) in Item Master (the old app made those products in the PRODUCTION
 # database) are 'unchecked' and still show the old SKU / name, like the old app did (raw _old_sku / _old_product_name).
+# im_sku = the shown SKU, only when that product is in Item Master (for the "View link" button, 2026-12-16).
 OLD_SKU = "CASE WHEN i.match_status = 'unchecked' THEN i.raw->>'{}' END"
 SAVED_SQL = """
 SELECT i.id, COALESCE(s.name, b.shop_name_raw) AS shop_name, i.brand_text AS brand, i.name, i.size_label AS size,
        i.concentration, i.gender, i.condition, COALESCE(pm.sku, pc.sku, OLD_SKU) AS sku,
        COALESCE(pm.product_name, pc.product_name, OLD_NAME) AS product_name, NULLIF(b.photo_url, '') AS image_url,
-       i.saved_at AS updated_at
+       i.saved_at AS updated_at,
+       (SELECT p.sku FROM core.products p WHERE p.sku = COALESCE(pm.sku, pc.sku, OLD_SKU) AND p.status <> 'deleted'
+         LIMIT 1) AS im_sku
   FROM extractor.items i
   JOIN extractor.batches b ON b.id = i.batch_id
   LEFT JOIN competitor.shops s ON s.code = b.shop_code
@@ -549,6 +553,54 @@ def upload_photo(image_bytes, folder="perfume_extractor"):
         return None
 
 
+# QA FIX D13 (2026-12-16, user: "deleted photos no need to save in cloudinary"): when the last item of a photo is
+# deleted (Saved data -> Recorded Items, or the Cancel button), the photo is deleted from Cloudinary too.
+# ONLY photos uploaded on THIS website. Never the photos copied from the old app (batches.uploaded_by is empty): the
+# old app is still in use and shows the same files.
+def photo_public_id(url, uploaded_at):
+    """Cloudinary name of a photo this website may delete, else None: our account, folder perfume_extractor, and
+    uploaded to Cloudinary at the time the photo was saved here (the number after /v in the link, 1 day margin)."""
+    m = re.fullmatch(r"https://res\.cloudinary\.com/([^/]+)/image/upload/v(\d+)/(perfume_extractor/[\w-]+)\.\w+", url or "")
+    if not m or m.group(1) != os.environ.get("CLOUDINARY_CLOUD_NAME"):
+        return None
+    return m.group(3) if abs(int(m.group(2)) - uploaded_at.timestamp()) <= 86400 else None
+
+
+def remove_empty_batches(cur, batch_ids):
+    """Photos (batches) uploaded here that have no item left -> row deleted. Returns the Cloudinary names to delete
+    AFTER the commit. A photo another batch still uses is kept."""
+    cur.execute("""DELETE FROM extractor.batches b
+                    WHERE b.id = ANY(%s) AND b.uploaded_by IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM extractor.items i WHERE i.batch_id = b.id)
+                RETURNING b.photo_url, b.uploaded_at""", (list(batch_ids),))
+    gone = cur.fetchall()
+    cur.execute("SELECT photo_url FROM extractor.batches WHERE photo_url = ANY(%s)", ([u for u, _ in gone],))
+    still_used = {r[0] for r in cur.fetchall()}
+    return sorted({pid for pid in (photo_public_id(u, t) for u, t in gone if u not in still_used) if pid})
+
+
+def delete_photos(public_ids):
+    """Delete photos from Cloudinary in the background (the page does not wait). A failure is only logged."""
+    cloud, key, secret = (os.environ.get(k) for k in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY",
+                                                       "CLOUDINARY_API_SECRET"))
+    if not public_ids or not (cloud and key and secret):
+        return
+
+    def job():
+        for pid in public_ids:
+            ts = str(int(time.time()))
+            sign = hashlib.sha1(f"invalidate=true&public_id={pid}&timestamp={ts}{secret}".encode()).hexdigest()
+            try:
+                r = requests.post(f"https://api.cloudinary.com/v1_1/{cloud}/image/destroy",
+                                  data={"public_id": pid, "invalidate": "true", "timestamp": ts, "api_key": key,
+                                        "signature": sign}, timeout=30)
+                r.raise_for_status()
+                log(f"[EXTRACTOR] Photo {pid} deleted from Cloudinary: {r.json().get('result')}")
+            except Exception as e:
+                log(f"[EXTRACTOR] Photo {pid} NOT deleted from Cloudinary: {type(e).__name__}")
+    threading.Thread(target=job, daemon=True, name="extractor-photos").start()
+
+
 def list_cloudinary_photos(folder="perfume_extractor"):
     """Every photo in the Cloudinary folder: [(https link, upload time)]. Read only. [] if Cloudinary is not set up."""
     cloud, key, secret = (os.environ.get(k) for k in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY",
@@ -627,6 +679,7 @@ def phone_data():
 
 @extractor_bp.route("/data")
 def admin_data():
+    import auth
     conn = _conn()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -637,7 +690,8 @@ def admin_data():
     finally:
         conn.close()
     return render_template("extractor/admin_data.html", master_items=master_items, recorded_items=recorded_items,
-                           corrections=corrections, **_nav())
+                           corrections=corrections, can_view=auth.can("competitor.view") or auth.can("items.edit"),
+                           **_nav())
 
 
 # ============================================================ SECTION 7: actions behind the buttons
@@ -736,6 +790,7 @@ def extract():
 
         # saved at once, BEFORE any correction: "as the AI saw it" (old recorded_items). Each item gets its id,
         # which the screen sends back unchanged on Save.
+        batch_id = None
         try:
             conn = _conn()
             try:
@@ -750,13 +805,47 @@ def extract():
         except Exception as e:
             log(f"[EXTRACTOR] Warning: could not save the batch now (saved on Save instead): {e}")
 
-        return jsonify({"shop_name": shop_name, "item_count": len(items), "items": items, "image_url": image_url}), 200
+        return jsonify({"shop_name": shop_name, "item_count": len(items), "items": items, "image_url": image_url,
+                        "batch_id": batch_id}), 200                     # batch_id: for the Cancel button
     except json.JSONDecodeError:
         return jsonify({"error": "Model did not return valid JSON.", "raw_response": raw_text}), 502
     except anthropic.APIError as e:
         return jsonify({"error": f"Anthropic API error: {e}"}), 502
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@extractor_bp.route("/discard", methods=["POST"])
+def discard():
+    """Cancel button under a scan result. (2026-12-16, user: "at right add cancel button option to discard
+    entire image and result"): the photo (also in Cloudinary) and what the AI read are deleted. Items of this photo
+    that were already saved stay, and then their photo stays too. Body: {"batch_id"}. Only photos scanned on this
+    website (never the ones copied from the old app)."""
+    try:
+        batch_id = int((request.get_json(silent=True) or {})["batch_id"])
+    except (KeyError, ValueError, TypeError):
+        return jsonify({"error": "Missing or invalid 'batch_id'"}), 400
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM extractor.batches WHERE id = %s AND uploaded_by IS NOT NULL FOR UPDATE", (batch_id,))
+        if not cur.fetchone():                                           # already discarded (second click, other tab)
+            conn.rollback()
+            return jsonify({"deleted": 0, "kept": 0, "photos": 0}), 200
+        cur.execute("DELETE FROM extractor.items WHERE batch_id = %s AND NOT saved", (batch_id,))
+        deleted = cur.rowcount
+        cur.execute("SELECT count(*) FROM extractor.items WHERE batch_id = %s", (batch_id,))
+        kept = cur.fetchone()[0]
+        photos = remove_empty_batches(cur, [batch_id])
+        conn.commit()
+        delete_photos(photos)
+        log(f"[EXTRACTOR] {g.get('user')}: discarded photo {batch_id}: {deleted} item(s) deleted, {kept} saved item(s) kept")
+        return jsonify({"deleted": deleted, "kept": kept, "photos": len(photos)}), 200
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": str(e)}), 502
+    finally:
+        conn.close()
 
 
 @extractor_bp.route("/record", methods=["POST"])
@@ -964,6 +1053,22 @@ def admin_create_sku():
     conn = _conn()
     try:
         cur = conn.cursor()
+        # QA FIX D7 (2026-12-16, user: "now fix D7 and D10 in test"): Generate SKU twice for the same item (two
+        # clicks, two tabs, two people, or the computer and the phone) made TWO products. The item is locked until
+        # this save is finished; if it already has a product of ours, that SKU is given back and nothing is made.
+        cur.execute("SELECT condition, matched_product_id, created_product_id FROM extractor.items WHERE id = %s FOR UPDATE",
+                    (row_id,))
+        item = cur.fetchone()
+        if not item:
+            conn.rollback()
+            return jsonify({"error": "This item is not there any more. Reload the page."}), 404
+        cur.execute("""SELECT sku FROM core.products WHERE id IN (%s, %s) AND status <> 'deleted' AND sku IS NOT NULL
+                        ORDER BY (id = %s) DESC LIMIT 1""", (item[1], item[2], item[1] or 0))   # same order as the list
+        has = cur.fetchone()
+        if has:
+            conn.rollback()
+            log(f"[EXTRACTOR] {g.get('user')}: item {row_id} already has SKU {has[0]} -> no new product")
+            return jsonify({"sku": has[0], "existing": True}), 200
         opts = Options(cur)
         _, brand_name = brand_of(cur, brand)                      # spelling as in Brands (or an alias of it)
         brand_name = brand_name or brand
@@ -974,9 +1079,7 @@ def admin_create_sku():
         if not sku:
             conn.rollback()
             return jsonify({"error": "no_prefix", "message": f"Brand '{brand_name}' has no SKU Prefix set."}), 404
-        cur.execute("SELECT condition FROM extractor.items WHERE id = %s", (row_id,))
-        row = cur.fetchone()
-        tester = bool(row and row[0] == "Tester")
+        tester = item[0] == "Tester"
         size = re.sub(r"(\d)\s*([A-Za-z]+)$", r"\1 \2", re.sub(r"\s+", " ", text(data.get("size")) or "")) or None
         v = {"brand": brand_name, "perfume_name": name, "size": size,
              "type": opts.concentration(data.get("concentration")), "category": opts.gender(data.get("gender")),
@@ -1022,18 +1125,22 @@ def admin_delete():
     conn = _conn()
     try:
         cur = conn.cursor()
+        photos = []
         if table == "master_table":
             cur.execute("""UPDATE extractor.items SET saved = FALSE, saved_by = NULL, saved_at = NULL,
                                   matched_product_id = NULL, match_status = 'unchecked'
                             WHERE id = ANY(%s) AND saved""", (ids,))
         elif table == "recorded_items":
-            cur.execute("DELETE FROM extractor.items WHERE id = ANY(%s) AND NOT saved", (ids,))
+            cur.execute("DELETE FROM extractor.items WHERE id = ANY(%s) AND NOT saved RETURNING batch_id", (ids,))
         else:
             cur.execute("DELETE FROM extractor.corrections WHERE id = ANY(%s)", (ids,))
         deleted = cur.rowcount
+        if table == "recorded_items":
+            photos = remove_empty_batches(cur, {r[0] for r in cur.fetchall()})      # QA FIX D13
         conn.commit()
-        log(f"[EXTRACTOR] {g.get('user')}: deleted {deleted} of {len(ids)} row(s) from {table}")
-        return jsonify({"deleted": deleted}), 200
+        delete_photos(photos)
+        log(f"[EXTRACTOR] {g.get('user')}: deleted {deleted} of {len(ids)} row(s) from {table}, {len(photos)} photo(s)")
+        return jsonify({"deleted": deleted, "photos": len(photos)}), 200
     except Exception as e:
         conn.rollback()
         return jsonify({"error": str(e)}), 502

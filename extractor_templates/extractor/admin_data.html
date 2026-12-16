@@ -20,6 +20,10 @@
   button:disabled { background: #999; cursor: not-allowed; }
   .save-airtable-btn { padding: 4px 10px; font-size: 12px; background: #0a7a3d; }
   .save-airtable-btn:disabled { background: #999; color: #eee; cursor: not-allowed; }
+  a.view-link { display: inline-block; padding: 4px 10px; font-size: 12px; white-space: nowrap; text-decoration: none; border-radius: 6px;
+                color: #d8b76e; border: 1px solid #7c6a45; }
+  a.view-link:hover { background: #d8b76e; color: #1c1b19; }
+  .not-in-im { font-size: 12px; color: #a9a397; }
   .danger-zone { border: 2px solid #b00020; border-radius: 8px; padding: 16px; margin-top: 20px; background: #fff5f5; }
   .danger-zone h2 { margin-top: 0; color: #b00020; }
   .danger-zone input[type="text"] { padding: 8px; border: 1px solid #ccc; border-radius: 6px; width: 260px; margin-right: 10px; }
@@ -125,6 +129,13 @@ the "Full reset" JS block further down.
               data-size="{{ row.size or '' }}"
               data-concentration="{{ row.concentration or '' }}"
               data-gender="{{ row.gender or '' }}">Generate SKU</button>
+            {# (2026-12-16, user: "for items already having sku, instead of generate sku, add view link button by
+               clicking that automatically moves to the corresponding product in item master"). The comma after the SKU =
+               Item Master's exact SKU search, so MTR1006 does not also show MTR1006T. Opens in a new tab. #}
+            {% elif can_view and row.im_sku %}
+            <a class="view-link" target="_blank" href="/item-master?q={{ (row.im_sku ~ ',')|urlencode }}">View link</a>
+            {% elif can_view %}
+            <span class="not-in-im">Not in Item Master</span>
             {% endif %}
           </td>
         {% endif %}
@@ -229,6 +240,16 @@ document.getElementById("skuPopBg").addEventListener("click", e => {
   if (e.target.id === "skuPopBg") closeSkuPopup();
 });
 
+// SKU just given to an item -> "View link" in place of the Generate SKU button (same as after a reload)
+const CAN_VIEW = {{ (can_view or false)|tojson }};
+function showViewLink(button, sku) {
+  if (!CAN_VIEW) { button.remove(); return; }
+  const a = document.createElement("a");
+  a.className = "view-link"; a.target = "_blank"; a.textContent = "View link";
+  a.href = "/item-master?q=" + encodeURIComponent(sku + ",");
+  button.replaceWith(a);
+}
+
 async function skuPopupGo() {
   const button = skuPopButton;
   if (!button) return;
@@ -260,7 +281,7 @@ async function skuPopupGo() {
     }
     const pn = row.querySelector(".cell-product_name");
     if (pn) pn.textContent = picked.dataset.pname;
-    button.remove();
+    showViewLink(button, picked.dataset.sku);
     closeSkuPopup();
   } catch (err) {
     msg.textContent = `Error: ${err.message}`;
@@ -397,7 +418,8 @@ async function saveToAirtable(button) {
       skuInput.value = data.sku;
       skuInput.dataset.original = data.sku;
     }
-    button.remove();
+    showViewLink(button, data.sku);
+    if (data.existing) alert(`This item already has SKU ${data.sku}. No new product was made.`);   // QA FIX D7
   } catch (err) {
     alert(`Request failed: ${err.message}`);
     button.disabled = false;
@@ -447,7 +469,7 @@ async function deleteSelected(table) {
       return;
     }
 
-    statusEl.textContent = `Deleted ${data.deleted} row(s). Reloading...`;
+    statusEl.textContent = `Deleted ${data.deleted} row(s)${data.photos ? ` and ${data.photos} photo(s)` : ""}. Reloading...`;
     statusEl.className = "status-msg status-ok";
     setTimeout(() => location.reload(), 800);
   } catch (err) {
