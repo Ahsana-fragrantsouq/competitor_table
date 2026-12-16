@@ -30,6 +30,17 @@
   td input[type="text"]:hover { border-color: #ccc; }
   td input[type="text"]:focus { border-color: #111; background: #fff; outline: none; }
   td input[type="text"].edited { background: #fff8e1; }
+  /* Brand: text box + small arrow that opens the list of our brands */
+  .brand-cell { display: flex; align-items: center; gap: 2px; }
+  .brand-cell input[type="text"] { flex: 1; min-width: 0; }
+  .brand-cell button.brand-pick { flex: 0 0 22px; width: 22px; height: 26px; margin: 0; padding: 0; font-size: 18px; line-height: 1;
+                                  background: transparent; color: inherit; border: 1px solid #8b877f; border-radius: 4px; }
+  .brand-pop { position: absolute; z-index: 50; width: 300px; box-sizing: border-box; padding: 8px; background: #252420; color: #f2efe9;
+               border: 1px solid #8b877f; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 14px; }
+  .brand-pop .brand-list { max-height: 260px; overflow-y: auto; margin-top: 6px; }
+  .brand-pop .brand-opt { padding: 7px 8px; border-radius: 4px; cursor: pointer; }
+  .brand-pop .brand-opt.on { background: #7c6a45; }
+  .brand-pop .brand-none { padding: 7px 8px; color: #a9a397; }
   td.checkbox-cell { text-align: center; width: 30px; }
   tr.row-saved { background: #f0fdf4; }
   tr.row-saved td.checkbox-cell::after { content: "✓"; color: #1a7a1a; font-size: 11px; display: block; }
@@ -131,7 +142,91 @@ let selectedFiles = [];   // every photo waiting to be extracted
   } catch (err) { /* autocomplete is optional */ }
 })();
 
-// Concentration / Gender / Condition autocomplete lists
+// (2026-12-15, user: "add Option for selecting brand from list instead of typing"):
+// the arrow next to the Brand box opens the list of all our brands; the box can still be typed in.
+// (2026-12-15, user: "open the brand box downwards"): our own list instead of the browser's (the browser decides
+// itself to open up or down). Always below the Brand box, with a search box on top.
+let brandNames = [];     // all our brands (empty until loaded -> no arrow)
+let brandPop = null;     // the open list: { el, btn }
+function closeBrandList() {
+  if (!brandPop) return;
+  const old = brandPop; brandPop = null;                // forget it first, then remove it
+  old.el.remove();
+}
+function openBrandList(btn) {
+  closeBrandList();
+  const box = btn.previousElementSibling, now = box.value.trim().toLowerCase();
+  const el = document.createElement("div"); el.className = "brand-pop";
+  const find = document.createElement("input"); find.type = "text"; find.placeholder = "Find a brand"; find.autocomplete = "off";
+  const list = document.createElement("div"); list.className = "brand-list";
+  el.append(find, list); document.body.appendChild(el);
+  brandPop = { el, btn };
+  const at = box.getBoundingClientRect();
+  el.style.left = `${at.left + window.scrollX}px`;
+  el.style.top = `${at.bottom + window.scrollY + 4}px`;
+
+  const choose = (name) => {
+    console.log(`[brand] "${box.value}" -> "${name}" (from the list)`);
+    box.value = name;
+    box.dispatchEvent(new Event("input", { bubbles: true }));   // same as typing: marks edited, Save button
+    closeBrandList(); btn.focus();
+  };
+  const mark = (opt) => {                               // highlighted brand, scrolled into view inside the list only
+    list.querySelectorAll(".on").forEach(o => o.classList.remove("on"));
+    if (!opt) return;
+    opt.classList.add("on");
+    const o = opt.getBoundingClientRect(), l = list.getBoundingClientRect();
+    if (o.top < l.top) list.scrollTop -= l.top - o.top;
+    else if (o.bottom > l.bottom) list.scrollTop += o.bottom - l.bottom;
+  };
+  const draw = () => {
+    const t = find.value.trim().toLowerCase();
+    list.textContent = "";
+    brandNames.filter(n => n.toLowerCase().includes(t)).forEach(n => {
+      const d = document.createElement("div"); d.className = "brand-opt"; d.textContent = n;
+      d.addEventListener("click", () => choose(n));
+      list.appendChild(d);
+    });
+    const opts = Array.from(list.children);
+    if (!opts.length) {
+      const none = document.createElement("div"); none.className = "brand-none"; none.textContent = "No brand found";
+      list.appendChild(none); return;
+    }
+    if (t) { mark(opts[0]); return; }
+    const hit = opts.find(o => o.textContent.toLowerCase() === now);     // open at the brand that is in the box now
+    mark(hit);
+    if (hit) list.scrollTop += hit.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  };
+  find.addEventListener("input", draw);
+  find.addEventListener("keydown", (e) => {
+    const on = list.querySelector(".on");
+    if (e.key === "Escape") { closeBrandList(); btn.focus(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (on) choose(on.textContent); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = on ? (e.key === "ArrowDown" ? on.nextElementSibling : on.previousElementSibling)
+                      : list.querySelector(".brand-opt");
+      if (next) mark(next);
+    }
+  });
+  draw();
+  find.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest" });              // row at the bottom of the screen: page moves up a little
+}
+resultsEl.addEventListener("click", (e) => {
+  const btn = e.target.closest(".brand-pick");
+  if (!btn) return;
+  if (brandPop && brandPop.btn === btn) closeBrandList(); else openBrandList(btn);   // 2nd click = close
+});
+document.addEventListener("mousedown", (e) => {         // click anywhere else = close
+  if (brandPop && !brandPop.el.contains(e.target) && !brandPop.btn.contains(e.target)) closeBrandList();
+});
+document.addEventListener("focusin", (e) => {           // Tab to another box = close
+  if (brandPop && !brandPop.el.contains(e.target) && e.target !== brandPop.btn) closeBrandList();
+});
+window.addEventListener("resize", closeBrandList);
+
+// Concentration / Gender / Condition autocomplete lists + brand list
 (async () => {
   try {
     const res = await fetch("/extractor/api/field-options");
@@ -141,6 +236,8 @@ let selectedFiles = [];   // every photo waiting to be extracted
       document.getElementById(`${f}Options`).innerHTML = (options[f] || [])
         .map(val => `<option value="${escapeHtml(val)}"></option>`).join("");
     });
+    brandNames = options.brand || [];
+    resultsEl.querySelectorAll(".brand-pick").forEach(b => b.hidden = !brandNames.length);   // results already on screen
   } catch (err) { /* optional */ }
 })();
 
@@ -253,7 +350,10 @@ function renderTable(batch) {
     FIELDS.forEach(f => {
       const val = item[f] ?? "";
       const listAttr = AUTOCOMPLETE_FIELDS.includes(f) ? ` list="${f}Options"` : "";
-      html += `<td><input type="text" class="field-input" data-field="${f}" value="${escapeHtml(val)}" title="${escapeHtml(val)}"${listAttr}></td>`;
+      const box = `<input type="text" class="field-input" data-field="${f}" value="${escapeHtml(val)}" title="${escapeHtml(val)}"${listAttr}>`;
+      html += f === "brand"
+        ? `<td><div class="brand-cell">${box}<button type="button" class="brand-pick" title="Select a brand from the list" aria-label="Select a brand from the list">&#9662;</button></div></td>`
+        : `<td>${box}</td>`;
     });
     html += `<td class="confidence-${item.confidence ?? ''}">${item.confidence ?? "-"}</td></tr>`;
   });
@@ -268,6 +368,8 @@ function renderTable(batch) {
     <div class="recordStatus" style="margin-top:14px;font-size:14px;color:#666;"></div>`;
   body.innerHTML = html;
   body.querySelectorAll(".selectAllBtn, .deselectAllBtn").forEach(b => b.classList.add("secondary"));
+
+  body.querySelectorAll(".brand-pick").forEach(b => b.hidden = !brandNames.length);
 
   const refresh = () => refreshSaveButtonState(batch);
 
