@@ -479,7 +479,8 @@ async function generateSku(btn, row) {
     row.sku = data.sku;
     delete skuEdits[id];
     log(`Airtable #${id} created | SKU ${data.sku}`);
-    setMsg(`SKU generated with SKU ${data.sku}.`, 'ok');
+    setMsg(data.existing ? `This item already has SKU ${data.sku}. No new product was made.`   // QA FIX D7
+                         : `SKU generated with SKU ${data.sku}.`, 'ok');
     render();
   } catch (err) {
     warn(`Airtable #${id} error:`, err.message);

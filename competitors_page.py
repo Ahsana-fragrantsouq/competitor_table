@@ -866,7 +866,7 @@ HTML = """
       <div id="frows"></div>
       <button type="button" class="fadd" onclick="addRow()">+ Add condition</button>
       <div class="factions">
-        <button type="button" class="fcancel" onclick="toggleFilter()">Cancel</button>
+        <button type="button" class="fcancel" onclick="cancelFilter()">Cancel</button>
         <button type="submit" class="fapply">Apply</button>
       </div>
     </div>
@@ -1152,6 +1152,14 @@ HTML = """
     var p = document.getElementById("fpanel");
     p.hidden = !p.hidden;
     if (!p.hidden && !document.querySelector("#frows .frow")) addRow();     // start with one empty row
+  }
+
+  function cancelFilter() {
+    // QA FIX N3 (2026-12-16, user: "yes, fix the Cancel bugs"): changed / added rows are dropped, the filter in use comes back
+    document.getElementById("frows").innerHTML = "";
+    CONDS.forEach(function (c) { addRow(c[0], c[1], c[2]); });
+    document.getElementById("fpanel").hidden = true;
+    console.log("[FILTER] cancelled");
   }
 
   function chipBox(value, listId, word) {

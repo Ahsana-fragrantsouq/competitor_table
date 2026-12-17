@@ -55,6 +55,8 @@
   .confidence-medium { color: #a67c00; }
   .confidence-high { color: #1a7a1a; }
   .actions { margin-top: 16px; display: flex; gap: 10px; align-items: center; }
+  .actions button.cancelBtn { margin-left: auto; background: transparent; color: #e0806c; border: 1px solid #e0806c; }   /* right side */
+  .actions button.cancelBtn:hover:not(:disabled) { background: #e0806c; color: #1c1b19; }
   .top-bar { position: relative; text-align: center; }
   .top-bar .top-right-links { position: absolute; top: 4px; right: 0; display: flex; gap: 8px; }
   .top-bar .top-right-links a { font-size: 14px; color: #111; text-decoration: none; border: 1px solid #111; padding: 6px 14px; border-radius: 6px; white-space: nowrap; }
@@ -119,6 +121,7 @@
 const FIELDS = ["brand", "name", "size", "concentration", "gender", "condition"];
 const FIELD_LABELS = { brand: "Brand", name: "Name", size: "Size", concentration: "Concentration", gender: "Gender", condition: "Condition" };
 const AUTOCOMPLETE_FIELDS = ["concentration", "gender", "condition"];
+const CANCEL_BUTTON = '<button class="cancelBtn" type="button" title="Delete this photo and its results">Cancel</button>';
 
 const form = document.getElementById("uploadForm");
 const statusEl = document.getElementById("status");
@@ -301,7 +304,7 @@ function createBatchSection(file, index, total, shopName) {
     </div>
     <div class="batch-body"></div>`;
   resultsEl.appendChild(el);
-  return { el, shopName, imageUrl: null, originalItems: [], savedSnapshots: {} };
+  return { el, shopName, file, thumbUrl, batchId: null, imageUrl: null, originalItems: [], savedSnapshots: {} };
 }
 
 async function extractBatch(batch, file) {
@@ -326,6 +329,7 @@ async function extractBatch(batch, file) {
     statusDiv.textContent = `Found ${data.item_count} item(s) at "${data.shop_name}". Review and correct below, then select which to record.`;
     batch.originalItems = data.items;
     batch.imageUrl = data.image_url ?? null;
+    batch.batchId = data.batch_id ?? null;
     renderTable(batch);
   } catch (err) {
     statusDiv.textContent = "";
@@ -337,7 +341,9 @@ function renderTable(batch) {
   const body = batch.el.querySelector(".batch-body");
   const items = batch.originalItems;
   if (items.length === 0) {
-    body.innerHTML = "<p>No items detected in this photo.</p>";
+    body.innerHTML = `<p>No items detected in this photo.</p><div class="actions">${CANCEL_BUTTON}</div>
+      <div class="recordStatus" style="margin-top:14px;font-size:14px;color:#666;"></div>`;
+    body.querySelector(".cancelBtn").addEventListener("click", () => discardBatch(batch));
     return;
   }
 
@@ -364,6 +370,7 @@ function renderTable(batch) {
       <button class="saveBtn" type="button" disabled>Save selected items</button>
       <button class="selectAllBtn" type="button" class="secondary">Select all</button>
       <button class="deselectAllBtn" type="button" class="secondary">Deselect all</button>
+      ${CANCEL_BUTTON}
     </div>
     <div class="recordStatus" style="margin-top:14px;font-size:14px;color:#666;"></div>`;
   body.innerHTML = html;
@@ -389,6 +396,52 @@ function renderTable(batch) {
     body.querySelectorAll(".row-select").forEach(cb => cb.checked = false); refresh();
   });
   body.querySelector(".saveBtn").addEventListener("click", () => saveSelectedItems(batch));
+  body.querySelector(".cancelBtn").addEventListener("click", () => discardBatch(batch));
+}
+
+// (2026-12-16, user: "at right add cancel button option to discard entire image and result"):
+// the photo and everything the AI read from it are deleted (database + Cloudinary) and the box leaves the page.
+// Items already saved from this photo stay in Saved items, together with the photo.
+async function discardBatch(batch) {
+  const savedCount = Object.keys(batch.savedSnapshots).length;
+  const total = batch.originalItems.length;
+  // (2026-12-16, user: "make these two fixes"): the browser's own buttons are OK / Cancel -> say what each one does
+  const question = (savedCount
+    ? `Delete the ${total - savedCount} unsaved item(s) of this photo?\n\n${savedCount} item(s) you already saved stay in Saved items, with the photo.`
+    : `Delete this photo and its ${total} item(s)?`) + "\nThis cannot be undone.\n\nOK = delete\nCancel = keep";
+  if (!confirm(question)) return;
+
+  const msg = batch.el.querySelector(".recordStatus");
+  const buttons = batch.el.querySelectorAll(".actions button");
+  buttons.forEach(b => b.disabled = true);
+  msg.textContent = "Deleting...";
+  try {
+    if (batch.batchId) {                                  // null = the photo could not be saved in the database
+      const res = await fetch("/extractor/discard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batch_id: batch.batchId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unknown error");
+      console.log(`[cancel] photo ${batch.batchId}:`, data);
+    }
+    closeBrandList();
+    batch.el.remove();
+    URL.revokeObjectURL(batch.thumbUrl);
+    selectedFiles = selectedFiles.filter(f => f !== batch.file);   // not scanned again by "Extract items"
+    if (!selectedFiles.length) photoInput.value = "";
+    refreshFileList();
+    if (!submitBtn.disabled) {                            // other photos are still being read -> keep that message
+      statusEl.textContent = savedCount ? `Unsaved items deleted. ${savedCount} saved item(s) and the photo kept.`
+        : batch.batchId ? "Photo and its results deleted."
+        : "Removed from this page. The photo was not saved in the database, but it may still be in Cloudinary.";
+    }
+  } catch (err) {
+    msg.innerHTML = `<div class="error">Not cancelled: ${escapeHtml(err.message)}</div>`;
+    buttons.forEach(b => b.disabled = false);
+    refreshSaveButtonState(batch);
+  }
 }
 
 function getRowCorrected(row) {
@@ -431,6 +484,8 @@ async function saveSelectedItems(batch) {
   });
 
   saveBtn.disabled = true;
+  const cancelBtn = batch.el.querySelector(".cancelBtn");
+  cancelBtn.disabled = true;                              // not while saving
   recordStatusEl.textContent = "Saving...";
   console.log(`[save] Saving ${items.length} item(s) from one photo | image: ${batch.imageUrl}`);
 
@@ -457,6 +512,8 @@ async function saveSelectedItems(batch) {
   } catch (err) {
     recordStatusEl.innerHTML = `<div class="error">Request failed: ${escapeHtml(err.message)}</div>`;
     refreshSaveButtonState(batch);
+  } finally {
+    cancelBtn.disabled = false;
   }
 }
 

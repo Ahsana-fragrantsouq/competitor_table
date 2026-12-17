@@ -139,7 +139,9 @@ NL_JS = """  // ---- Add new link (admins only, new_link.py): read the product f
   function nlClose(fi) {
     document.getElementById("nl-" + fi).hidden = true;
     document.getElementById("nlman-" + fi).hidden = true;
-    document.getElementById("nlurl-" + fi).value = "";
+    // QA FIX N3 (2026-12-16, user: "yes, fix the Cancel bugs"): shop, name, price and stock are emptied too
+    ["nlurl-", "nlshop-", "nlname-", "nlprice-"].forEach(function (id) { document.getElementById(id + fi).value = ""; });
+    document.getElementById("nlstock-" + fi).checked = true;
     document.getElementById("nlmsg-" + fi).textContent = "";
   }
   function nlGuess(fi) {                               // shop from the pasted link
