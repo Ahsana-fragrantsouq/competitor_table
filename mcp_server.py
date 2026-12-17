@@ -31,6 +31,8 @@ credentials in competitor system"): that page is now a login form. EVERY active 
 username + password, sees only the tools their role allows (TOOL_PERMISSION, ticks in Settings -> Role management, checked
 again at every question) and changes are done and recorded under THEIR name. The key address still works as user MCP_USER.
 Where the text above says 'admin', read 'the person who signed in'.
+CHATGPT (2026-12-17, user: "why this error coming while connecting in chatgpt"): the sign-in only accepted Claude's own
+return addresses; ChatGPT's are now allowed too (_app_of). Same address, same login form, same roles.
 Safety (reading): every question runs in a READ-ONLY database session (the database itself refuses any change), results are
 capped (MAX_ROWS), the token is compared in constant time and never written to our log (log tag [MCP]).
 Transport: MCP "Streamable HTTP", plain JSON answers (no SSE stream): POST JSON-RPC -> initialize, tools/list,
@@ -660,6 +662,8 @@ REUSE_GRACE = 60                                 # seconds an already used refre
 ISSUER_PATH = "/mcp/oauth"
 RESOURCE_META = "/.well-known/oauth-protected-resource/mcp"
 REDIRECTS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")   # only Claude
+# ChatGPT: one fixed address, or one per connector (https://developers.openai.com/apps-sdk/build/auth)
+CHATGPT_REDIRECT = re.compile(r"https://chatgpt\.com/(connector_platform_oauth_redirect|connector/oauth/[A-Za-z0-9_-]{1,100})")
 CLIENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 TOKENS_CREATE = """
 CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
@@ -676,6 +680,13 @@ CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
 )"""
 _table_lock = threading.Lock()
 _table_ready = False
+
+
+def _app_of(uri):
+    """'Claude' / 'ChatGPT' = whose return address this is, '' = not allowed."""
+    if not isinstance(uri, str):
+        return ""
+    return "Claude" if uri in REDIRECTS else "ChatGPT" if CHATGPT_REDIRECT.fullmatch(uri) else ""
 
 
 def _base():
@@ -777,21 +788,21 @@ def oauth_server_meta():
 
 @mcp_bp.route(ISSUER_PATH + "/register", methods=["POST"])
 def oauth_register():
-    """claude.ai introduces itself and gets a client id. Nothing is saved: only Claude's own addresses (REDIRECTS) can
+    """claude.ai introduces itself and gets a client id. Nothing is saved: only Claude's and ChatGPT's own addresses can
     ever receive a code, and a website user still has to log in."""
     if not MCP_TOKEN:
         return _oauth_error("temporarily_unavailable", "MCP is off", 503)
     body = request.get_json(silent=True)
     uris = body.get("redirect_uris") if isinstance(body, dict) else None
-    if not isinstance(uris, list) or not uris or any(u not in REDIRECTS for u in uris):
-        return _oauth_error("invalid_redirect_uri", "only Claude's own callback addresses are allowed")
+    if not isinstance(uris, list) or not uris or not all(_app_of(u) for u in uris):
+        return _oauth_error("invalid_redirect_uri", "only the callback addresses of Claude and ChatGPT are allowed")
     return _oauth_json({"client_id": "fs-" + secrets.token_urlsafe(16), "redirect_uris": uris,
-                        "client_name": str(body.get("client_name") or "Claude")[:100],
+                        "client_name": str(body.get("client_name") or _app_of(uris[0]))[:100],
                         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
                         "token_endpoint_auth_method": "none"}, 201)
 
 
-ALLOW_HTML = """<!doctype html><html><head><title>Connect Claude</title>
+ALLOW_HTML = """<!doctype html><html><head><title>Connect {{ app }}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#1c1b19;
@@ -807,10 +818,10 @@ ALLOW_HTML = """<!doctype html><html><head><title>Connect Claude</title>
  button.yes{background:#f2d675;color:#1c1b19}
 </style></head><body><div class="box">
 {% if error %}<h1>Cannot connect</h1><p>{{ error }}</p>{% else %}
-<h1>Connect Claude</h1>
-<p>Log in with your own Competitor table username and password. Claude can then do what <b>your</b> role allows{% if write %},
+<h1>Connect {{ app }}</h1>
+<p>Log in with your own Competitor table username and password. {{ app }} can then do what <b>your</b> role allows{% if write %},
 including changes in the LIVE store if your role has them{% endif %}. Changes are recorded under your name.</p>
-<p>Only continue if you have just added this connector in Claude yourself.</p>
+<p>Only continue if you have just added this connector in {{ app }} yourself.</p>
 <form method="post" action="{{ action }}">
 {% for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
 <label for="u">Username</label>
@@ -837,12 +848,13 @@ def oauth_authorize():
     """The 'Connect Claude' login page. Always asks for username + password (also when the browser is already logged in to
     the website), so it is clear WHOSE account Claude gets. Does not log the browser in to the website."""
     if not MCP_TOKEN:
-        return _allow_page(503, error="The connector is switched off (MCP_TOKEN is not set in Render).")
+        return _allow_page(503, app="", error="The connector is switched off (MCP_TOKEN is not set in Render).")
     src = request.form if request.method == "POST" else request.args
     a = {k: src.get(k) or "" for k in ("response_type", "client_id", "redirect_uri", "state", "code_challenge",
                                        "code_challenge_method", "resource")}
-    if a["redirect_uri"] not in REDIRECTS or not CLIENT_RE.match(a["client_id"]):
-        return _allow_page(400, error="This request does not come from Claude.")
+    app = _app_of(a["redirect_uri"])
+    if not app or not CLIENT_RE.match(a["client_id"]):
+        return _allow_page(400, app="", error="This request does not come from Claude or ChatGPT.")
 
     def back(**out):                                  # back to claude.ai with the code or an error
         if a["state"]:
@@ -858,13 +870,13 @@ def oauth_authorize():
 
     def form(**kw):
         session["mcp_allow"] = secrets.token_urlsafe(24)   # proves that the button was pressed on OUR page
-        return _allow_page(write=MCP_WRITE, action=request.path, fields={**a, "check": session["mcp_allow"]}, **kw)
+        return _allow_page(app=app, write=MCP_WRITE, action=request.path, fields={**a, "check": session["mcp_allow"]}, **kw)
 
     if request.method == "GET":
         return form()
     check = session.pop("mcp_allow", None)
     if not check or not hmac.compare_digest(check.encode(), (src.get("check") or "").encode()):
-        return _allow_page(400, error="This page is too old. Please start again from Claude.")
+        return _allow_page(400, app=app, error=f"This page is too old. Please start again from {app}.")
     if src.get("answer") == "cancel":
         log("[MCP-LOGIN] Cancel pressed")
         return back(error="access_denied")
@@ -882,7 +894,7 @@ def oauth_authorize():
         conn.commit()
     finally:
         conn.close()
-    log(f"[MCP-LOGIN] {user} ({role}) logged in and allowed Claude")
+    log(f"[MCP-LOGIN] {user} ({role}) logged in and allowed {app}")
     return back(code=code)
 
 
