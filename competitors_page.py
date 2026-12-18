@@ -278,8 +278,8 @@ SOURCE_BY_KEY = {s["key"]: s for s in SOURCES}
 NAV_CSS = """
  .menu{display:flex;gap:2px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
        margin:0 0 6px;padding:0 0 10px}
- .menu > a,.menu summary{color:var(--text);text-decoration:none;font-weight:600;font-size:17px;
-       padding:9px 10px;border-radius:10px;cursor:pointer;list-style:none;white-space:nowrap}
+ .menu > a,.menu summary{color:var(--text);text-decoration:none;font-weight:600;font-size:16px;
+       padding:9px 7px;border-radius:10px;cursor:pointer;list-style:none;white-space:nowrap}
  .menu summary::-webkit-details-marker{display:none}
  .menu > a:hover,.menu summary:hover{background:var(--card)}
  .menu .on{color:#f2d675;box-shadow:inset 0 -2px 0 #f2d675;border-radius:10px 10px 0 0}
@@ -340,6 +340,18 @@ NAV_HTML = """
     <summary class="{{ 'on' if active == 'bundle' else '' }}">Bundle<span class="car">&#9662;</span></summary>
     <div class="ddmenu">
       {% for key, url, label in bundle_options %}
+      <a href="{{ url }}" class="{{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  {# CRM dropdown (orders.py CRM_OPTIONS; test 2026-12-15, production 2026-12-18): only for roles with "crm.view",
+     only the CRM pages already installed (orders.crm_menu) #}
+  {% if crm_options %}
+  <details class="dd" id="ddCrm">
+    <summary class="{{ 'on' if active == 'crm' else '' }}">CRM<span class="car">&#9662;</span></summary>
+    <div class="ddmenu">
+      {% for key, url, label in crm_options %}
       <a href="{{ url }}" class="{{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
       {% endfor %}
     </div>
@@ -416,7 +428,17 @@ def render_nav(active, cur_key, counts):
           f"Competitors dropdown has {len(shops)} shops: {', '.join(shops)}", flush=True)
     return render_template_string(NAV_HTML, active=active, cur_key=cur_key, counts=counts or {}, sources=SOURCES,
                                   settings_options=SETTINGS_OPTIONS, item_options=ITEM_OPTIONS,
-                                  bundle_options=bundle.BUNDLE_OPTIONS if bundle else [], admin=can("extractor.use"))
+                                  bundle_options=bundle.BUNDLE_OPTIONS if bundle else [], admin=can("extractor.use"),
+                                  crm_options=_crm_menu() if can("crm.view") else [])
+
+
+def _crm_menu():
+    """CRM dropdown lines (orders.py crm_menu: only the CRM pages that are installed). PRODUCTION 2026-12-18."""
+    try:
+        from orders import crm_menu                          # here = no import loop
+        return crm_menu()
+    except ImportError:
+        return []
 # competitor names for the "Competitor" filter: "Samawa" -> column prefix "samawa" (samawa_link, samawa_stock ...)
 # ============================================================ SECTION 4: competitor table filters
 # Price / stock filters = PRICE_FILTERS, Airtable-style filter fields = FILTER_FIELDS, SQL = filter_sql().

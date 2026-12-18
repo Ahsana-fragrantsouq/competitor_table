@@ -334,6 +334,8 @@ app.register_blueprint(roles_bp)
 # PHOTO EXTRACTOR (from test, 2026-12-14, user: "now i want to add this perfume extractor and role management step by
 # step in production"): the separate Perfume Photo Extractor app moved in, saving to the extractor.* tables (extractor.py).
 app.register_blueprint(extractor.extractor_bp)
+import orders                                        # CRM -> Orders page /orders (orders.py, production 2026-12-18)
+app.register_blueprint(orders.orders_bp)
 import auth as _auth_module
 _auth_module.OPEN_PATHS.update(extractor.OPEN_PATHS)   # 'Install app' files: the phone fetches them without the login cookie
 if price_check_bp is not None:
@@ -4094,6 +4096,7 @@ audit.init(connect=pg_conn)                                    # Change history 
 price_history.init(connect=pg_conn)                            # Automatic price history page (price_history.py)
 item_create.init(connect=pg_conn)                              # Create a new item (item_create.py)
 extractor.init(connect=pg_conn)                                # Perfume photo extractor (extractor.py)
+orders.init(connect=pg_conn)                                   # CRM -> Orders page (orders.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
                    load_our_links=ct_load_our_links,
