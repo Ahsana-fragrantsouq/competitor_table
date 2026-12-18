@@ -276,7 +276,8 @@ SOURCE_BY_KEY = {s["key"]: s for s in SOURCES}
 # PRODUCTION (2026-12-14, from test, user: "make photo extractor in same line"): a little less space between the
 # menu items (gap 6px -> 2px, side padding 12px -> 10px) so the extra 'Photo extractor' item fits on the same line.
 NAV_CSS = """
- .menu{display:flex;gap:2px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
+ /* CENTRED (2026-12-18, user: "move these options to centre"): the menu lines up in the middle of the page */
+ .menu{display:flex;gap:2px;align-items:center;justify-content:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
        margin:0 0 6px;padding:0 0 10px}
  .menu > a,.menu summary{color:var(--text);text-decoration:none;font-weight:600;font-size:16px;
        padding:9px 7px;border-radius:10px;cursor:pointer;list-style:none;white-space:nowrap}
