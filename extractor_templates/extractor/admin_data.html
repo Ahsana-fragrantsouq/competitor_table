@@ -35,7 +35,12 @@
   .status-msg { margin-top: 10px; font-size: 13px; }
   .status-ok { color: #1a7a1a; }
   .status-error { color: #b00020; }
-  .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  /* (2026-12-18, user: "move saved data to center, log out to top of export excel"): title in the middle,
+     Log out above Export excel on the right */
+  .page-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: start; gap: 12px; }
+  .page-head h1 { grid-column: 2; text-align: center; margin-top: 0; }
+  .page-head .head-right { grid-column: 3; justify-self: end; text-align: right; }
+  .page-head .head-right .logout { display: block; margin-bottom: 8px; }
   .export-btn { background: #0a7a3d; color: #fff; padding: 10px 18px; border-radius: 6px; font-size: 14px; white-space: nowrap; }
   .export-btn:hover { background: #086531; }
   .table-scroll { overflow-x: auto; }   /* wide tables scroll sideways on phones */
@@ -70,11 +75,9 @@
 {{ nav_html|safe if nav_html else '' }}
 
 <div class="page-head">
-  <div>
-    <h1>Saved Data</h1>
-    <p style="margin-top:-10px;"><a href="/logout">Log out</a></p>
-  </div>
-  <div style="text-align:right;"><button type="button" class="export-btn" id="exportBtn">Export excel</button><div id="exportMsg" class="status-msg"></div></div>
+  <h1>Saved Data</h1>
+  <div class="head-right"><a class="logout" href="/logout">Log out</a>
+    <button type="button" class="export-btn" id="exportBtn">Export excel</button><div id="exportMsg" class="status-msg"></div></div>
 </div>
 
 <!--
