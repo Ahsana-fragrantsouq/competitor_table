@@ -61,7 +61,7 @@ TABLE_LABELS = {
     "competitor_table": "Product (Competitor table)", "item_master": "Item Master",
     "bundles": "Bundle", "app_settings": "Setting",
     "brand_discount": "Brand rate", "brand_automation": "Automatic brand", "app_users": "User", "ops.users": "User", "ops.roles": "Role",
-    "brand_sku": "Brand SKU",
+    "brand_sku": "Brand SKU", "sales.orders": "Order", "crm.customers": "Customer",
 }
 
 
