@@ -137,7 +137,13 @@ FORM_CSS = """<style>
  @media(max-width:640px){.line{grid-template-columns:1fr 1fr} .line .name{grid-column:1/-1}}
  .save{display:flex;gap:16px;align-items:center;flex-wrap:wrap} .save button{border:0;cursor:pointer;font-size:16px;min-height:48px}
  .save button:disabled{opacity:.6} #said{overflow-wrap:anywhere} #said.bad{color:var(--red)}
+ .save a.cancel{margin-left:auto;color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:12px;
+   padding:12px 22px;font-weight:600;min-height:48px;box-sizing:border-box;display:inline-flex;align-items:center}
+ .save a.cancel:hover,.save a.cancel:focus{border-color:var(--gold);color:var(--gold)}
 </style>"""
+
+# CANCEL (2026-12-18, user: "add cancel button opposite to save in both orders and customers"): a Cancel button at the
+# other end of the Save row of both forms; it goes back to the list (or to the new order) and saves nothing.
 
 # used by both forms: send the form, show the answer
 SEND_JS = """
@@ -176,7 +182,8 @@ CUSTOMER_HTML = TOP_HTML + FORM_CSS + """
   <label>Tag (several: put a comma between)<input name="tags" maxlength="200" autocomplete="off" list="taglist"></label>
   <label>Sales channel customer id<input name="channel_id" maxlength="200" autocomplete="off"></label>
 </div><datalist id="taglist">{% for t in all_tags %}<option value="{{ t }}">{% endfor %}</datalist></div>
-<div class="save"><button class="pbtn" type="submit">Save customer</button><span id="said" role="status"></span></div>
+<div class="save"><button class="pbtn" type="submit">Save customer</button><span id="said" role="status"></span>
+  <a class="cancel" href="{{ '/orders/new' if for_order else '/customers' }}">Cancel</a></div>
 </form>
 <script>""" + SEND_JS + """
   document.getElementById("f").addEventListener("submit", function (e) {
@@ -324,7 +331,8 @@ ORDER_HTML = TOP_HTML + FORM_CSS + """
   <label>Shipping charge (AED)<input name="ship_charge" id="ship" type="number" min="0" step="0.01" value="0"></label>
 </div></div>
 <div class="save"><button class="pbtn" type="submit">Save order</button>
-  <span class="total">Total <span id="total">0.00</span> AED</span><span id="said" role="status"></span></div>
+  <span class="total">Total <span id="total">0.00</span> AED</span><span id="said" role="status"></span>
+  <a class="cancel" href="/orders">Cancel</a></div>
 <p class="cust">Saved on this website only: nothing is created in Shopify and the stock does not change.</p>
 </form>
 <script>""" + SEND_JS + """
