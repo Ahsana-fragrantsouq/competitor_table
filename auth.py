@@ -193,6 +193,7 @@ PATH_PERMISSIONS = [
     ("GET", re.compile(r"^/(orders/(new|find)|customers/new)$"), "crm.edit"),   # Create new order / customer (crm_new.py, production 2026-12-18)
     ("POST", re.compile(r"^/customers/"), "crm.edit"),
     ("GET", re.compile(r"^/customers(/|$)"), "crm.view"),               # CRM -> Customers (customers.py, production 2026-12-18)
+    ("GET", re.compile(r"^/whatsapp$"), "crm.view"),                    # CRM -> WhatsApp messages (whatsapp.py, production 2026-12-18)
 ]
 
 
