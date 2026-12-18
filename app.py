@@ -336,6 +336,10 @@ app.register_blueprint(roles_bp)
 app.register_blueprint(extractor.extractor_bp)
 import orders                                        # CRM -> Orders page /orders (orders.py, production 2026-12-18)
 app.register_blueprint(orders.orders_bp)
+import customers                                     # CRM -> Customers page /customers (customers.py, production 2026-12-18)
+app.register_blueprint(customers.customers_bp)
+import crm_new                                       # CRM -> Create new order / customer (crm_new.py, production 2026-12-18)
+app.register_blueprint(crm_new.crm_new_bp)
 import auth as _auth_module
 _auth_module.OPEN_PATHS.update(extractor.OPEN_PATHS)   # 'Install app' files: the phone fetches them without the login cookie
 if price_check_bp is not None:
@@ -4097,6 +4101,8 @@ price_history.init(connect=pg_conn)                            # Automatic price
 item_create.init(connect=pg_conn)                              # Create a new item (item_create.py)
 extractor.init(connect=pg_conn)                                # Perfume photo extractor (extractor.py)
 orders.init(connect=pg_conn)                                   # CRM -> Orders page (orders.py)
+customers.init(connect=pg_conn)                                # CRM -> Customers page (customers.py)
+crm_new.init(connect=pg_conn)                                  # CRM -> Create new order / customer (crm_new.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
                    load_our_links=ct_load_our_links,
