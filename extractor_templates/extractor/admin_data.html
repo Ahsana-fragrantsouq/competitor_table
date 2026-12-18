@@ -41,6 +41,9 @@
   .page-head h1 { grid-column: 2; text-align: center; margin-top: 0; }
   .page-head .head-right { grid-column: 3; justify-self: end; text-align: right; }
   .page-head .head-right .logout { display: block; margin-bottom: 8px; }
+  /* (2026-12-18, user: "move export data in the same line of master table (just bring down)") */
+  .table-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .table-head .export-box { text-align: right; }
   .export-btn { background: #0a7a3d; color: #fff; padding: 10px 18px; border-radius: 6px; font-size: 14px; white-space: nowrap; }
   .export-btn:hover { background: #086531; }
   .table-scroll { overflow-x: auto; }   /* wide tables scroll sideways on phones */
@@ -76,8 +79,7 @@
 
 <div class="page-head">
   <h1>Saved Data</h1>
-  <div class="head-right"><a class="logout" href="/logout">Log out</a>
-    <button type="button" class="export-btn" id="exportBtn">Export excel</button><div id="exportMsg" class="status-msg"></div></div>
+  <div class="head-right"><a class="logout" href="/logout">Log out</a></div>
 </div>
 
 <!--
@@ -157,7 +159,8 @@ the "Full reset" JS block further down.
   {% endif %}
 {% endmacro %}
 
-<h2>Master Table ({{ master_items|length }})</h2>
+<div class="table-head"><h2>Master Table ({{ master_items|length }})</h2>
+  <div class="export-box"><button type="button" class="export-btn" id="exportBtn">Export excel</button><div id="exportMsg" class="status-msg"></div></div></div>
 {{ render_table(master_items, ["id", "shop_name", "brand", "name", "size", "concentration", "gender", "condition", "sku", "product_name", "image_url", "updated_at"], {}, "master_table") }}
 
 <h2>Recorded Items — raw, pre-correction ({{ recorded_items|length }})</h2>
