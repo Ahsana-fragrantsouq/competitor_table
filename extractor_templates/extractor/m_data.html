@@ -354,13 +354,18 @@ $('updateSkusBtn').addEventListener('click', async () => {
    radio button for each product. if click any product apply that product's sku, if there is no matching, no click
    then create new product, sku etc" - "add to phone too"): Generate SKU opens a sheet with the matching products
    of ours (GET /admin/sku-candidates). Picked product -> its SKU is put on the item (POST /admin/update-sku).
-   Nothing picked ("None of these") -> a new product + SKU in Item Master (POST /admin/create-in-airtable). */
+   Nothing picked ("None of these") -> a new product + SKU in Item Master (POST /admin/create-in-airtable).
+   2026-12-17 (user: "dont occur this same error sku matching again"): when we have similar products, nothing is
+   ticked beforehand: the person must pick the product or "None of these". The server also refuses a new product
+   when it finds a similar one that was not in this list (answer 409) -> the list is shown again. */
 
 let sheetBtn = null, sheetRow = null;
+let skuShown = [];          // ids of the products in the list now
 
 function sheetSetGo() {
   const p = document.querySelector('input[name="skuPick"]:checked');
-  $('skuSheetGo').disabled = false;
+  $('skuSheetGo').disabled = !p && skuShown.length > 0;
+  if ($('skuSheetGo').disabled) { $('skuSheetGo').textContent = 'Pick one first'; return; }
   $('skuSheetGo').textContent = p && p.value ? `Use SKU ${p.dataset.sku}` : 'Create new product + SKU';
 }
 
@@ -369,12 +374,15 @@ function closeSheet() {
   sheetBtn = sheetRow = null;
 }
 
-$('list').addEventListener('click', async (e) => {
+$('list').addEventListener('click', (e) => {
   const btn = e.target.closest('.airtable-btn');
-  if (!btn) return;
+  if (btn) openSheet(btn);
+});
+
+async function openSheet(btn) {
   const id = +btn.dataset.id;
   const row = DATA.master_table.find((r) => r.id === id);
-  sheetBtn = btn; sheetRow = row;
+  sheetBtn = btn; sheetRow = row; skuShown = [];
   $('skuSheetItem').innerHTML = join(row.brand, row.name, row.size, row.concentration, row.gender);
   $('skuSheetList').textContent = 'Looking for matching products…';
   $('skuSheetMsg').textContent = '';
@@ -389,26 +397,28 @@ $('list').addEventListener('click', async (e) => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `status ${res.status}`);
     if (sheetRow !== row) return;            // sheet was closed / another item opened meanwhile
+    skuShown = data.products.map((p) => p.id);
     let html = data.products.length
-      ? '<div class="note">Matching products in Item Master - pick one to use its SKU:</div>'
+      ? '<div class="note">We already have these similar products. Pick the same perfume to use its SKU:</div>'
       : '<div class="note">No matching products in Item Master.</div>';
     for (const p of data.products) {
       html += `<label class="opt"><input type="radio" name="skuPick" value="${p.id}" data-sku="${esc(p.sku)}" data-pname="${esc(p.product_name)}">` +
               `<span><span class="s">${esc(p.sku)}</span>${p.same_size ? '<span class="tag">same size</span>' : ''}` +
               `${p.tester ? '<span class="tag t">tester</span>' : ''}<br>${esc(p.product_name)}</span></label>`;
     }
-    html += '<label class="opt"><input type="radio" name="skuPick" value="" checked>' +
+    html += `<label class="opt"><input type="radio" name="skuPick" value=""${data.products.length ? '' : ' checked'}>` +
             '<span><span class="s">None of these</span><br>Create a new product and SKU in Item Master</span></label>';
     $('skuSheetList').innerHTML = html;
     log(`Generate SKU #${id}: ${data.products.length} matching product(s)`);
   } catch (err) {
+    if (sheetRow !== row) return;
     warn(`Matching products #${id} failed:`, err.message);
     $('skuSheetList').innerHTML = '';
-    $('skuSheetMsg').textContent = `Could not look for matches (${err.message}). You can still create a new product.`;
+    $('skuSheetMsg').textContent = `Could not look for matches (${err.message}). You can still create a new product if we do not have a similar one.`;
     $('skuSheetMsg').className = 'msg error';
   }
   sheetSetGo();
-});
+}
 
 $('skuSheetList').addEventListener('change', sheetSetGo);
 $('skuSheetCancel').addEventListener('click', closeSheet);
@@ -418,7 +428,7 @@ $('skuSheetGo').addEventListener('click', async () => {
   const btn = sheetBtn, row = sheetRow;
   if (!btn || !row) return;
   const p = document.querySelector('input[name="skuPick"]:checked');
-  if (!p || !p.value) { closeSheet(); return generateSku(btn, row); }   // nothing picked -> new product
+  if (!p || !p.value) { const notThese = skuShown; closeSheet(); return generateSku(btn, row, notThese); }   // nothing picked -> new product
 
   log(`Use SKU ${p.dataset.sku} for #${row.id}`);
   $('skuSheetGo').disabled = true;
@@ -446,11 +456,11 @@ $('skuSheetGo').addEventListener('click', async () => {
   }
 });
 
-async function generateSku(btn, row) {
+async function generateSku(btn, row, notThese = []) {
   const id = row.id;
   const body = {
     id, brand: row.brand || '', name: row.name || '', size: row.size || '',
-    concentration: row.concentration || '', gender: row.gender || '',
+    concentration: row.concentration || '', gender: row.gender || '', not_these: notThese,
   };
   log(`Generate SKU #${id}:`, body);
   btn.disabled = true;
@@ -470,9 +480,10 @@ async function generateSku(btn, row) {
         return;   // stays disabled, same as the laptop
       }
       warn(`Airtable #${id} failed:`, data);
-      setMsg(data.error || `Airtable save failed (status ${res.status}).`, 'error');
       btn.disabled = false;
       btn.textContent = 'Generate SKU';
+      if (res.status === 409 && data.similar) return openSheet(btn);   // a similar product not seen yet -> show the list
+      setMsg(data.error || `Airtable save failed (status ${res.status}).`, 'error');
       return;
     }
 

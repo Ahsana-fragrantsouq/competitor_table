@@ -53,6 +53,7 @@
   .sku-pop .tag { font-size: 11px; background: #e8f5e9; color: #1a7a1a; border-radius: 4px; padding: 1px 6px; margin-left: 6px; }
   .sku-pop .tag.t { background: #fff3e0; color: #a65c00; }
   .sku-pop .none { color: #555; font-size: 13px; margin: 6px 0 10px; }
+  .sku-pop .go:disabled { opacity: 0.5; cursor: not-allowed; }
   .sku-pop .acts { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
   .sku-pop .acts .cancel { background: #fff; color: #111; border: 1px solid #ccc; }
   .sku-pop .acts .go { background: #0a7a3d; }
@@ -180,7 +181,11 @@ the "Full reset" JS block further down.
 // product. if click any product apply that product's sku, if there is no matching, no click then create new
 // product, sku etc"). Picked product -> its SKU is put on this item (same as typing it + Update SKUs).
 // Nothing picked -> a new product + SKU is made in Item Master (the old Generate SKU).
+// 2026-12-17 (user: "dont occur this same error sku matching again"): when we have similar products, nothing is
+// ticked beforehand: the person must pick the product or "None of these". The server also refuses a new product
+// when it finds a similar one that was not in this list (answer 409) -> the list is shown again.
 let skuPopButton = null;
+let skuShown = [];          // ids of the products in the list now
 
 function escHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -189,12 +194,37 @@ function escHtml(s) {
 function skuPopSetGo() {
   const picked = document.querySelector('input[name="skuPick"]:checked');
   const go = document.getElementById("skuPopGo");
-  go.disabled = false;
+  go.disabled = !picked && skuShown.length > 0;
+  if (go.disabled) { go.textContent = "Pick one first"; return; }
   go.textContent = picked && picked.value ? `Use SKU ${picked.dataset.sku}` : "Create new product + SKU";
+}
+
+function showSkuList(products) {
+  const listEl = document.getElementById("skuPopList");
+  skuShown = products.map(p => p.id);
+  let html = "";
+  if (products.length) {
+    html += '<div class="none">We already have these similar products. Pick the same perfume to use its SKU:</div>';
+    for (const p of products) {
+      html += `<label class="opt"><input type="radio" name="skuPick" value="${p.id}" data-sku="${escHtml(p.sku)}" data-pname="${escHtml(p.product_name)}">` +
+              `<span><span class="sku">${escHtml(p.sku)}</span>` +
+              (p.same_size ? '<span class="tag">same size</span>' : "") +
+              (p.tester ? '<span class="tag t">tester</span>' : "") +
+              `<br>${escHtml(p.product_name)}</span></label>`;
+    }
+  } else {
+    html += '<div class="none">No matching products in Item Master.</div>';
+  }
+  html += `<label class="opt"><input type="radio" name="skuPick" value=""${products.length ? "" : " checked"}>` +
+          '<span><span class="sku">None of these</span><br>Create a new product and SKU in Item Master</span></label>';
+  listEl.innerHTML = html;
+  listEl.querySelectorAll('input[name="skuPick"]').forEach(r => r.addEventListener("change", skuPopSetGo));
+  skuPopSetGo();
 }
 
 async function openSkuPopup(button) {
   skuPopButton = button;
+  skuShown = [];
   const { id, brand, name, size, concentration, gender } = button.dataset;
   document.getElementById("skuPopItem").textContent =
     [brand, name, size, concentration, gender].filter(x => x).join(" · ");
@@ -209,27 +239,12 @@ async function openSkuPopup(button) {
     const res = await fetch(`/extractor/admin/sku-candidates?${q}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Unknown error");
-    let html = "";
-    if (data.products.length) {
-      html += '<div class="none">Matching products in Item Master - pick one to use its SKU:</div>';
-      for (const p of data.products) {
-        html += `<label class="opt"><input type="radio" name="skuPick" value="${p.id}" data-sku="${escHtml(p.sku)}" data-pname="${escHtml(p.product_name)}">` +
-                `<span><span class="sku">${escHtml(p.sku)}</span>` +
-                (p.same_size ? '<span class="tag">same size</span>' : "") +
-                (p.tester ? '<span class="tag t">tester</span>' : "") +
-                `<br>${escHtml(p.product_name)}</span></label>`;
-      }
-    } else {
-      html += '<div class="none">No matching products in Item Master.</div>';
-    }
-    html += '<label class="opt"><input type="radio" name="skuPick" value="" checked>' +
-            '<span><span class="sku">None of these</span><br>Create a new product and SKU in Item Master</span></label>';
-    listEl.innerHTML = html;
-    listEl.querySelectorAll('input[name="skuPick"]').forEach(r => r.addEventListener("change", skuPopSetGo));
-    skuPopSetGo();
+    if (skuPopButton !== button) return;     // popup was closed / another item opened meanwhile
+    showSkuList(data.products);
   } catch (err) {
+    if (skuPopButton !== button) return;
     listEl.innerHTML = "";
-    document.getElementById("skuPopMsg").textContent = `Could not look for matches: ${err.message}. You can still create a new product.`;
+    document.getElementById("skuPopMsg").textContent = `Could not look for matches: ${err.message}. You can still create a new product if we do not have a similar one.`;
     document.getElementById("skuPopMsg").className = "status-msg status-error";
     skuPopSetGo();
   }
@@ -259,8 +274,9 @@ async function skuPopupGo() {
   if (!button) return;
   const picked = document.querySelector('input[name="skuPick"]:checked');
   if (!picked || !picked.value) {            // nothing picked -> new product (old Generate SKU)
+    const notThese = skuShown;
     closeSkuPopup();
-    saveToAirtable(button);
+    saveToAirtable(button, notThese);
     return;
   }
   const go = document.getElementById("skuPopGo");
@@ -387,7 +403,7 @@ async function updateSkus() {
   }
 }
 
-async function saveToAirtable(button) {
+async function saveToAirtable(button, notThese = []) {
   const { id, brand, name, size, concentration, gender } = button.dataset;
 
   button.disabled = true;
@@ -398,7 +414,7 @@ async function saveToAirtable(button) {
     const res = await fetch("/extractor/admin/create-in-airtable", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: parseInt(id, 10), brand, name, size, concentration, gender }),
+      body: JSON.stringify({ id: parseInt(id, 10), brand, name, size, concentration, gender, not_these: notThese }),
     });
     const data = await res.json();
 
@@ -410,9 +426,13 @@ async function saveToAirtable(button) {
         return;
       }
 
-      alert(`Error: ${data.error || "Unknown error"}`);
       button.disabled = false;
       button.textContent = originalText;
+      if (res.status === 409 && data.similar) {      // a similar product the person has not seen -> show the list
+        await openSkuPopup(button);
+        return;
+      }
+      alert(`Error: ${data.error || "Unknown error"}`);
       return;
     }
 
