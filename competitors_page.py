@@ -1063,8 +1063,9 @@ HTML = """
              {# editable: change the number if needed, then "Update price" writes it to Shopify (UAE price, no Airtable) #}
              <div class="upd">
                <span class="sugg">AED</span>
+               {# QA FIX QA-10 (PRODUCTION 2026-12-19, user: "only fix Viewer, keep Update price admin-only"): roles without pricing.update (Viewer) cannot type in the suggested price box; Update price / Select / Update all stay admin-only as before #}
                <input class="sugg-in" type="number" step="0.01" min="0" id="sp-{{ r.fi }}"
-                      value="{{ '%g' % r.suggested_price if r.suggested_price is not none else '' }}"
+                      value="{{ '%g' % r.suggested_price if r.suggested_price is not none else '' }}"{{ '' if can('pricing.update') else ' readonly' }}
                       placeholder="{{ 'No competitor in stock' if r.suggested_price is none else '' }}">
              </div>
              <div class="upd-msg" id="msg-{{ r.fi }}"></div></div>

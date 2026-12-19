@@ -100,10 +100,11 @@ LIMITS_CARD_HTML = """        {# LOP / MOP: lowest / highest allowed suggested p
              {%- elif r.suggested_price is not none and r.mop is not none and r.suggested_price == r.mop %} <span class="limnote">at MOP</span>{% endif %}</div>
              <div class="upd">
                <input class="lim-in" type="number" step="0.01" min="0" id="lop-{{ r.fi }}" placeholder="LOP" title="LOP: lowest allowed price"
-                      value="{{ '%g' % r.lop if r.lop is not none else '' }}">
+                      value="{{ '%g' % r.lop if r.lop is not none else '' }}"{{ '' if can('pricing.update') else ' readonly' }}>
                <input class="lim-in" type="number" step="0.01" min="0" id="mop-{{ r.fi }}" placeholder="MOP" title="MOP: highest allowed price"
-                      value="{{ '%g' % r.mop if r.mop is not none else '' }}">
-               <button type="button" class="lim-btn" onclick="saveLimits('{{ r.fi }}', this)">Save</button>
+                      value="{{ '%g' % r.mop if r.mop is not none else '' }}"{{ '' if can('pricing.update') else ' readonly' }}>
+               {# QA FIX QA-10 (2026-12-19, user: "fix QA-10 in test"): only roles with pricing.update see the price buttons (the server already refused them) #}
+               {% if can('pricing.update') %}<button type="button" class="lim-btn" onclick="saveLimits('{{ r.fi }}', this)">Save</button>{% endif %}
              </div>
              <div class="upd-msg" id="limmsg-{{ r.fi }}"></div></div>
 """
