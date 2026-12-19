@@ -283,6 +283,13 @@ def link_save():
     action, url = body.get("action"), str(body.get("url") or "").strip()
     if shop not in SHOP_LISTS or action not in ("save", "remove") or not fid.startswith(("rec", "new")):
         return jsonify({"ok": False, "error": "Wrong request"}), 400
+    # QA FIX QA-1 (2026-12-18, user: "yes fix QA-1"): Brands Perfume / Perfume Dubai are competitor tab only
+    # (app.UNLINKED_SHOPS, same as "Add new link" in new_link.py) -> a link to them is never saved here, because the
+    # old table (Update price / automatic brands) would count its price. Remove still works (clears an old link).
+    if action == "save" and shop in ("br", "pd"):
+        log(f"[LINK-EDIT] {user}: {shop} is not linked to our products -> refused")
+        return jsonify({"ok": False, "error": f"{SHOP_LISTS[shop][0]} is not linked to our products "
+                                              f"(competitor tab only)."}), 400
     if not HOOKS:
         return jsonify({"ok": False, "error": "not ready (app.py did not call link_edit.init)"}), 500
     label, table, link_col, name_sql, price_sql, stock_col = SHOP_LISTS[shop]
