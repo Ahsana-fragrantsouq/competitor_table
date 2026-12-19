@@ -42,7 +42,7 @@ GROUPS = [("competitor", "Competitor table"), ("pricing", "Prices"), ("settings"
           ("items", "Item Master"), ("bundles", "Bundles"), ("extractor", "Photo extractor"),
           ("crm", "CRM"), ("purchasing", "Purchasing"), ("users", "Users")]
 PERMISSION_HELP = {
-    "competitor.view": "Competitor table, Competitors and Brands Store pages",
+    "competitor.view": "Competitor table, Competitors, Brands Store, Item Master and Bundles pages",
     "competitor.match": "OK / Not OK, Edit link, Add new link, Manual sync, Run again, shop downloads and matching",
     "pricing.update": "Update price, LOP / MOP, Skip automatic price, Load prices from Shopify",
     "settings.pricing": "Auto discount rate, brand rates, automatic brands, daily update times",
