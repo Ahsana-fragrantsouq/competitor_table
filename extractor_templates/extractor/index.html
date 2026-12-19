@@ -467,7 +467,7 @@ function refreshSaveButtonState(batch) {
   saveBtn.disabled = !Array.from(rows).some(r => rowNeedsSaving(batch, r));
 }
 
-async function saveSelectedItems(batch) {
+async function saveSelectedItems(batch, unknownBrandsOk = false) {
   const recordStatusEl = batch.el.querySelector(".recordStatus");
   const saveBtn = batch.el.querySelector(".saveBtn");
   const rows = batch.el.querySelectorAll(".itemsTable tbody tr");
@@ -493,10 +493,16 @@ async function saveSelectedItems(batch) {
     const res = await fetch("/extractor/record", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ shop_name: batch.shopName, image_url: batch.imageUrl, items }),
+      body: JSON.stringify({ shop_name: batch.shopName, image_url: batch.imageUrl, items, unknown_brands_ok: unknownBrandsOk }),
     });
     const data = await res.json();
 
+    // QA FIX D4 (2026-12-15): a brand we don't have is only saved after a clear yes
+    if (res.status === 409 && data.unknown_brands && !unknownBrandsOk
+        && confirm(`Not in our Brands list: ${data.unknown_brands.join(", ")}\n\nCancel = choose the brand from the list.\nOK = save it anyway as typed (it will not be linked to our products).`)) {
+      console.log("[save] Unknown brand(s) confirmed:", data.unknown_brands);
+      return await saveSelectedItems(batch, true);
+    }
     if (!res.ok) {
       recordStatusEl.innerHTML = `<div class="error">Error: ${escapeHtml(data.error || "Unknown error")}</div>`;
       refreshSaveButtonState(batch);

@@ -311,7 +311,15 @@ def find_match(cur, brand, name, size, condition=None, concentration=None):
             f"{sorted({h[1] for h in hits})} have different ones")
         return None, None, None
     wants_tester = _norm(condition) == "tester"
-    chosen = next((h for h in hits if h[3] == wants_tester), hits[0])
+    # QA FIX D8 (PRODUCTION 2026-12-19, user: "yes start step 3", same as the test site): a tester and a sealed bottle are two different products. Before,
+    # a tester in the photo got our SEALED product's SKU when we have no tester of it (and the other way round).
+    # Now it stays "new" and Generate SKU can make the right one. Used / Unknown: as before (normal product first).
+    chosen = next((h for h in hits if h[3] == wants_tester), None)
+    if not chosen and _norm(condition) in ("tester", "sealed"):
+        log(f"[EXTRACTOR] Not linked: {brand} {name} {size} is {condition} in the photo, we only have "
+            f"{sorted({h[1] for h in hits if h[1]})} ({'sealed' if wants_tester else 'tester'})")
+        return None, None, None
+    chosen = chosen or hits[0]
     return chosen[0], chosen[1], chosen[2]
 
 
@@ -690,7 +698,7 @@ def admin_data():
     finally:
         conn.close()
     return render_template("extractor/admin_data.html", master_items=master_items, recorded_items=recorded_items,
-                           corrections=corrections, can_view=auth.can("competitor.view") or auth.can("items.edit"),
+                           corrections=corrections, can_view=auth.allowed(auth.needed_permission("GET", "/item-master")),   # D9: same rule as the page
                            **_nav())
 
 
@@ -864,6 +872,24 @@ def record():
     conn = _conn()
     try:
         cur = conn.cursor()
+        # QA FIX D3 + D4 (PRODUCTION 2026-12-19, user: "yes start step 3", same as the test site): an item without a brand is never saved; a brand that is not in
+        # our Brands list is only saved after the person said yes ("unknown_brands_ok").
+        # Checked before anything is written -> nothing is half saved.
+        ticked = [it.get("corrected") or {} for it in items if it.get("selected")]
+        no_brand = [c for c in ticked if not text(c.get("brand"))]
+        if no_brand:
+            names = ", ".join(text(c.get("name")) or "item without a name" for c in no_brand[:5])
+            log(f"[EXTRACTOR] {g.get('user')}: not saved - {len(no_brand)} item(s) without a brand")
+            return jsonify({"error": f"Select a brand first for: {names}"
+                                     + (f" and {len(no_brand) - 5} more" if len(no_brand) > 5 else "")
+                                     + ". Nothing was saved."}), 400
+        if data.get("unknown_brands_ok") is not True:
+            unknown = sorted({b for b in (text(c.get("brand")) for c in ticked) if not brand_of(cur, b)[0]},
+                             key=str.lower)
+            if unknown:
+                log(f"[EXTRACTOR] {g.get('user')}: asked to confirm brand(s) not in our list: {unknown}")
+                return jsonify({"error": f"Not in our Brands list: {', '.join(unknown)}. Nothing was saved.",
+                                "unknown_brands": unknown}), 409
         user, opts = current_user(cur), Options(cur)
         # items whose batch could not be saved at /extract time -> saved now as one batch
         missing = [it for it in items if not (it.get("original") or {}).get("id")]
@@ -1189,15 +1215,23 @@ def admin_delete():
 @extractor_bp.route("/admin/clear-all", methods=["POST"])
 @admin_only
 def admin_clear_all():
-    """Every photo, item and correction removed (the physical shops stay). Needs the phrase DELETE ALL."""
+    """Every photo, item and correction removed (the physical shops stay). Needs the phrase DELETE ALL.
+    QA FIX D10 (PRODUCTION 2026-12-19, user: "yes start step 3", same as the test site): admins only (permission 'users.manage'). Before, every role with the
+    photo extractor could do it. No button on the screens uses this link."""
+    import auth
+    if not auth.is_admin():
+        log(f"[EXTRACTOR] Refused: {g.get('user')} may not delete all extractor data (admins only)")
+        return jsonify({"error": "Only admins can delete all photo extractor data. Nothing was deleted."}), 403
     if (request.get_json(silent=True) or {}).get("confirm") != "DELETE ALL":
         return jsonify({"error": "Confirmation phrase did not match. Nothing was deleted."}), 400
     conn = _conn()
     try:
         cur = conn.cursor()
-        cur.execute("DELETE FROM extractor.batches")               # items + corrections go with them
+        cur.execute("DELETE FROM extractor.batches RETURNING photo_url, uploaded_at, uploaded_by")   # + items, corrections
+        gone = cur.fetchall()
         conn.commit()
-        log(f"[EXTRACTOR] {g.get('user')}: CLEARED all extractor data ({cur.rowcount} photo(s))")
+        delete_photos(sorted({p for p in (photo_public_id(u, t) for u, t, by in gone if by) if p}))   # QA FIX D13
+        log(f"[EXTRACTOR] {g.get('user')}: CLEARED all extractor data ({len(gone)} photo(s))")
         return jsonify({"status": "cleared"}), 200
     except Exception as e:
         conn.rollback()

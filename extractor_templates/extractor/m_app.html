@@ -866,7 +866,8 @@ $('nextPhotoBtn').addEventListener('click', () => {
 });
 
 // Save -> /record (same request format as the laptop page)
-$('saveBtn').addEventListener('click', async () => {
+$('saveBtn').addEventListener('click', () => saveTicked(false));
+async function saveTicked(unknownBrandsOk) {
   const indexes = review.original.map((_, i) => i).filter(needsSaving);
   if (!indexes.length) { setW3Msg('Nothing new to save.'); return; }
   if (!navigator.onLine) { setW3Msg('No internet connection. Connect and tap Save again.', 'error'); return; }
@@ -882,11 +883,17 @@ $('saveBtn').addEventListener('click', async () => {
     const res = await fetch('/extractor/record', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shop_name: review.shopName, image_url: review.imageUrl, items }),
+      body: JSON.stringify({ shop_name: review.shopName, image_url: review.imageUrl, items, unknown_brands_ok: unknownBrandsOk }),
     });
     if (res.status === 401) return goToLogin('review');
     const data = await res.json();
 
+    // QA FIX D4 (2026-12-15): a brand we don't have is only saved after a clear yes
+    if (res.status === 409 && data.unknown_brands && !unknownBrandsOk
+        && confirm(`Not in our Brands list: ${data.unknown_brands.join(', ')}\n\nCancel = choose the brand from the list.\nOK = save it anyway as typed (it will not be linked to our products).`)) {
+      log('review', 'Unknown brand(s) confirmed:', data.unknown_brands);
+      return await saveTicked(true);
+    }
     if (!res.ok) {
       warn('review', `Save failed | status ${res.status} |`, data);
       setW3Msg(data.error || `Save failed (status ${res.status}).`, 'error');
@@ -902,7 +909,7 @@ $('saveBtn').addEventListener('click', async () => {
   } finally {
     refreshSaveButton();
   }
-});
+}
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
