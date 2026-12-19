@@ -43,7 +43,7 @@ PAGE_HTML = """<!doctype html><html><head><title>Automatic price history</title>
        --green:#8cc58c;--red:#e0806c}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
- .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}
+ .page{max-width:none;margin:0 auto;padding:22px 18px 40px}   /* FULL WIDTH (PRODUCTION 2026-12-19, user: "fix automatic price history page"): same as the other pages, no 920px limit */
  h1{font-size:26px;margin:4px 0 18px}
  .topbar{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
  .who{color:var(--muted);font-size:14px} .who b{color:var(--text)} .who a{color:var(--gold)}
