@@ -976,6 +976,55 @@ def admin_update_sku():
         conn.close()
 
 
+ACCENTS_FROM = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿ"
+ACCENTS_TO = "aaaaaaceeeeiiiinooooouuuuyy"
+
+
+def similar_products(cur, brand, name, size):
+    """Products of ours that look like this perfume: same brand + a similar name, the best name first (the same size
+    wins between equal names). Used by the Generate SKU popup AND by the check before a new product is made.
+    If the brand is not in Brands, the whole product name is compared over all brands. At most 15 products.
+    TEST SITE (2026-12-17, user: "dont occur this same error sku matching again"): accents, spaces and signs do not
+    matter ("9 PM" = "9pm"), and a longer name in the photo also finds our shorter one ("Rose Eau Intense" -> "Rose").
+    Before, the same size came first, so our 125 ml was far down the list for a 100 ml photo."""
+    if not (name or "").strip():
+        return []
+    brand_id, _ = brand_of(cur, brand) if (brand or "").strip() else (None, None)
+    v = {"n": name.strip(), "k": _key(name), "s": _norm_size(size), "b": brand_id, "af": ACCENTS_FROM, "at": ACCENTS_TO}
+    if brand_id:
+        cur.execute("""
+            SELECT id, sku, product_name, size_label, is_tester, best
+              FROM (SELECT x.*, similarity(nm, n) AS whole,
+                           GREATEST(similarity(nm, n), word_similarity(n, nm),
+                                    CASE WHEN word_similarity(nm, n) >= 0.6 THEN word_similarity(nm, n) ELSE 0 END,
+                                    CASE WHEN ky <> '' AND similarity(ky, %(k)s) >= 0.5 THEN similarity(ky, %(k)s) ELSE 0 END)
+                               AS best
+                      FROM (SELECT p.id, p.sku, p.product_name, p.size_label, p.is_tester,
+                                   translate(lower(p.perfume_name), %(af)s, %(at)s) AS nm,
+                                   translate(lower(%(n)s), %(af)s, %(at)s) AS n,
+                                   regexp_replace(translate(lower(p.perfume_name), %(af)s, %(at)s), '[^a-z0-9]', '', 'g') AS ky
+                              FROM core.products p
+                             WHERE p.brand_id = %(b)s AND p.status <> 'deleted') x) y
+             WHERE best >= 0.3
+             ORDER BY (ky = %(k)s) DESC,
+                      best + whole + CASE WHEN lower(replace(coalesce(size_label, ''), ' ', '')) = %(s)s THEN 0.2 ELSE 0 END DESC,
+                      (lower(replace(coalesce(size_label, ''), ' ', '')) = %(s)s) DESC, sku
+             LIMIT 15""", v)
+    else:
+        v["n"] = " ".join(x.strip() for x in (brand, name) if x and x.strip())
+        cur.execute("""
+            SELECT p.id, p.sku, p.product_name, p.size_label, p.is_tester,
+                   word_similarity(lower(%(n)s), lower(p.product_name)) AS score
+              FROM core.products p
+             WHERE p.status <> 'deleted' AND word_similarity(lower(%(n)s), lower(p.product_name)) >= 0.4
+             ORDER BY score DESC, (lower(replace(coalesce(p.size_label, ''), ' ', '')) = %(s)s) DESC, p.sku
+             LIMIT 15""", v)
+    return [{"id": pid, "sku": sku, "product_name": pname, "size": size_label or "",
+             "tester": bool(tester) or (sku or "").upper().endswith("T") or "tester" in (pname or "").lower(),
+             "same_size": _norm_size(size_label) == _norm_size(size) and bool(size)}
+            for pid, sku, pname, size_label, tester, _ in cur.fetchall()]
+
+
 @extractor_bp.route("/admin/sku-candidates")
 @admin_only
 def admin_sku_candidates():
@@ -983,8 +1032,7 @@ def admin_sku_candidates():
     TEST SITE (2026-12-11, user: "when click generate sku opens a popup ... show the list of products matching
     that item and radio button for each product. if click any product apply that product's sku, if there is no
     matching, no click then create new product, sku etc in corresponding item master").
-    Same brand + a similar perfume name (pg_trgm), the same size first. If the brand is not in Brands, the
-    whole product name is compared over all brands. At most 15 products."""
+    The list comes from similar_products()."""
     try:
         row_id = int(request.args.get("id", ""))
     except ValueError:
@@ -1002,31 +1050,7 @@ def admin_sku_candidates():
         size = request.args.get("size") or size or ""
         if not name.strip():
             return jsonify({"products": []}), 200
-        brand_id, brand_name = brand_of(cur, brand) if brand.strip() else (None, None)
-        if brand_id:
-            cur.execute("""
-                SELECT p.id, p.sku, p.product_name, p.size_label, p.is_tester,
-                       GREATEST(similarity(lower(p.perfume_name), lower(%(n)s)),
-                                word_similarity(lower(%(n)s), lower(p.perfume_name))) AS score
-                  FROM core.products p
-                 WHERE p.brand_id = %(b)s AND p.status <> 'deleted'
-                   AND GREATEST(similarity(lower(p.perfume_name), lower(%(n)s)),
-                                word_similarity(lower(%(n)s), lower(p.perfume_name))) >= 0.3
-                 ORDER BY (lower(replace(coalesce(p.size_label, ''), ' ', '')) = %(s)s) DESC, score DESC, p.sku
-                 LIMIT 15""", {"n": name.strip(), "b": brand_id, "s": _norm_size(size)})
-        else:
-            full = " ".join(x.strip() for x in (brand, name) if x and x.strip())
-            cur.execute("""
-                SELECT p.id, p.sku, p.product_name, p.size_label, p.is_tester,
-                       word_similarity(lower(%(n)s), lower(p.product_name)) AS score
-                  FROM core.products p
-                 WHERE p.status <> 'deleted' AND word_similarity(lower(%(n)s), lower(p.product_name)) >= 0.4
-                 ORDER BY (lower(replace(coalesce(p.size_label, ''), ' ', '')) = %(s)s) DESC, score DESC, p.sku
-                 LIMIT 15""", {"n": full, "s": _norm_size(size)})
-        out = [{"id": pid, "sku": sku, "product_name": pname, "size": size_label or "",
-                "tester": bool(tester) or (sku or "").upper().endswith("T") or "tester" in (pname or "").lower(),
-                "same_size": _norm_size(size_label) == _norm_size(size) and bool(size)}
-               for pid, sku, pname, size_label, tester, _ in cur.fetchall()]
+        out = similar_products(cur, brand, name, size)
         return jsonify({"products": out}), 200
     except Exception as e:
         log(f"[EXTRACTOR] sku-candidates failed: {e}")
@@ -1079,6 +1103,20 @@ def admin_create_sku():
         if not sku:
             conn.rollback()
             return jsonify({"error": "no_prefix", "message": f"Brand '{brand_name}' has no SKU Prefix set."}), 404
+        # TEST SITE (2026-12-17, user: "dont occur this same error sku matching again"): no new product while we have a
+        # similar one, unless the person saw that product in the list and chose "None of these" (the screen sends the
+        # products it showed in "not_these"). Checked after take_sku: that holds the brand's SKU counter, so two
+        # people making the same perfume at the same moment cannot both pass. Refused = the SKU number is given back.
+        seen = {str(i) for i in (data.get("not_these") if isinstance(data.get("not_these"), list) else [])}
+        similar = similar_products(cur, brand, name, text(data.get("size")))
+        new_to_person = [p for p in similar if str(p["id"]) not in seen]
+        if new_to_person:
+            conn.rollback()
+            p = new_to_person[0]
+            log(f"[EXTRACTOR] {g.get('user')}: no new product for item {row_id}, similar to {p['sku']} '{p['product_name']}'")
+            return jsonify({"error": f"No new product made: we already have a similar one, {p['sku']} - {p['product_name']}. "
+                                     "Click Generate SKU again and pick it, or pick \"None of these\".",
+                            "similar": similar}), 409
         tester = item[0] == "Tester"
         size = re.sub(r"(\d)\s*([A-Za-z]+)$", r"\1 \2", re.sub(r"\s+", " ", text(data.get("size")) or "")) or None
         v = {"brand": brand_name, "perfume_name": name, "size": size,
