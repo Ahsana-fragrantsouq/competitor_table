@@ -58,7 +58,8 @@ SKIP_CSS = """ /* bottom row of a card: "Show out of stock" on the left, "Skip a
 
 SKIP_CARD_HTML = """    {# Skip automatic price (skip_auto.py): ticked = UAE Price of THIS product is never changed automatically #}
     <label class="noauto{{ ' on' if r.no_auto else '' }}" title="Ticked: the automatic price update never changes this product in Airtable, even if its brand is automatic">
-      <input type="checkbox" id="na-{{ r.fi }}" {{ 'checked' if r.no_auto else '' }} onchange="saveNoAuto('{{ r.fi }}', this)">
+      {# QA FIX QA-10 (2026-12-19, user: "fix QA-10 in test"): only roles with pricing.update see the price buttons (the server already refused them) #}
+      <input type="checkbox" id="na-{{ r.fi }}" {{ 'checked' if r.no_auto else '' }}{{ '' if can('pricing.update') else ' disabled' }} onchange="saveNoAuto('{{ r.fi }}', this)">
       Skip automatic price</label>
     <div class="upd-msg noauto-msg" id="namsg-{{ r.fi }}"></div>
 """
