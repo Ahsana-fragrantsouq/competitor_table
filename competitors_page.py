@@ -276,7 +276,8 @@ SOURCE_BY_KEY = {s["key"]: s for s in SOURCES}
 # PRODUCTION (2026-12-14, from test, user: "make photo extractor in same line"): a little less space between the
 # menu items (gap 6px -> 2px, side padding 12px -> 10px) so the extra 'Photo extractor' item fits on the same line.
 NAV_CSS = """
- .menu{display:flex;gap:2px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
+ /* CENTRED (2026-12-18, user: "move these options to centre"): the menu lines up in the middle of the page */
+ .menu{display:flex;gap:2px;align-items:center;justify-content:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
        margin:0 0 6px;padding:0 0 10px}
  .menu > a,.menu summary{color:var(--text);text-decoration:none;font-weight:600;font-size:16px;
        padding:9px 7px;border-radius:10px;cursor:pointer;list-style:none;white-space:nowrap}
@@ -657,7 +658,7 @@ HTML = """
        --gold:#d8b76e;--goldbtn:#7c6a45;--green:#8cc58c;--red:#e0806c;--grey:#8b877f}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
- .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}
+ .page{max-width:none;margin:0 auto;padding:22px 18px 40px}   /* FULL WIDTH (2026-12-18, user: "i want to change the whole competitor system's with as full size"): no 920px limit */
  h1{font-size:26px;margin:4px 0 18px}
 {{ nav_css|safe }}
  .bar{display:flex;gap:8px;margin:14px 0 6px;flex-wrap:wrap}
@@ -1720,7 +1721,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
  :root{--bg:#1c1b19;--card:#252420;--line:#3a3833;--text:#f2efe9;--muted:#a9a397;--gold:#d8b76e}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
- .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}   /* same width as the other pages -> menu on one line (Bundle added 2026-11-12) */
+ .page{max-width:none;margin:0 auto;padding:22px 18px 40px}   /* FULL WIDTH (2026-12-18, user: "i want to change the whole competitor system's with as full size"): no 920px limit */
  h1{font-size:26px;margin:4px 0 18px}
  .topbar{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
  .who{color:var(--muted);font-size:14px} .who b{color:var(--text)} .who a{color:var(--gold)}

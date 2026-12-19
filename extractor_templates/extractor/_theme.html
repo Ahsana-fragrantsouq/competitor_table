@@ -10,10 +10,13 @@
   /* (2026-12-18, user: "resize the width of whole extractor pages same as other pages in competitor system"): same width
      as the Competitor table / Item Master pages (competitors_page.py .page: 920px, centred). The wide Saved items tables
      scroll sideways inside the page instead of making it wider. */
-  body { max-width: 920px; margin: 0 auto; padding: 22px 18px 40px; box-sizing: border-box; }
+  /* FULL WIDTH (2026-12-18, user: "i want to change the whole competitor system's with as full size"): all extractor computer pages use the whole window */
+  body { max-width: none; margin: 0 auto; padding: 22px 18px 40px; box-sizing: border-box; }
   /* (2026-12-18, user: "scroll inside a box"): each Saved items table is a box about one screen high; its sideways
      scrollbar is always in sight and the headings stay at the top while scrolling down */
-  table[id^="table-"] { display: block; overflow: auto; max-height: 75vh; color-scheme: dark; }
+  /* (2026-12-18, user: "in extractor recorded items and correction log has old width"): the box is the frame around the
+     table (not the table itself), so every table fills the page width, also the ones with few columns */
+  .table-scroll:has(> table[id^="table-"]) { overflow: auto; max-height: 75vh; color-scheme: dark; }
   table[id^="table-"] th { position: sticky; top: 0; z-index: 2; }
   /* (2026-12-18, user: "fix overlapping"): upload page - Log out and the Search / Saved items buttons on one line, the
      title and its text below them (they ran into each other at the narrower width) */
