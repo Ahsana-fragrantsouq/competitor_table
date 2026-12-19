@@ -2124,7 +2124,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
   <div class="urow">
     <input name="username" placeholder="Username" required pattern="[A-Za-z0-9._-]{2,30}" autocomplete="off"
            title="2-30 characters: letters, numbers, . _ -">
-    <span class="pwwrap"><input name="password" type="password" placeholder="Password" required minlength="{{ min_pw }}"
+    <span class="pwwrap"><input name="password" type="password" placeholder="Password (letters + numbers)" title="At least {{ min_pw }} characters, with a letter and a number" required minlength="{{ min_pw }}"
            autocomplete="new-password"><button type="button" class="eye" onclick="eye(this)" title="Show password">&#128065;</button></span>
     {# role management (2026-12-11): every role from Settings -> Role management (main admin is never given here) #}
     <select name="role">{% for code, name in roles %}<option value="{{ code }}"{{ ' selected' if code == 'user' else '' }}>{{ name }}</option>{% endfor %}</select>
@@ -2148,7 +2148,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
       {# new password #}
       <form method="post" action="/settings/users/{{ u.username|urlencode }}/password" class="inl"
             onsubmit="console.log('[USERS] New password for {{ u.username }}')">
-        <span class="pwwrap"><input name="password" type="password" placeholder="New password" required minlength="{{ min_pw }}"
+        <span class="pwwrap"><input name="password" type="password" placeholder="New password (letters + numbers)" title="At least {{ min_pw }} characters, with a letter and a number" required minlength="{{ min_pw }}"
                autocomplete="new-password"><button type="button" class="eye" onclick="eye(this)" title="Show password">&#128065;</button></span>
         <button type="submit" class="sbtn">Change</button>
       </form>

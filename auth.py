@@ -39,6 +39,7 @@ Plugged into app.py:
 
 import os
 import re
+import hashlib
 import hmac
 import time
 import secrets
@@ -47,7 +48,7 @@ from urllib.parse import urlparse, quote, urlencode
 
 import psycopg2
 import psycopg2.extras
-from flask import Blueprint, request, session, redirect, jsonify, render_template_string, g
+from flask import Blueprint, request, session, redirect, jsonify, render_template_string, g, current_app
 from werkzeug.security import generate_password_hash, check_password_hash
 
 auth_bp = Blueprint("auth", __name__)
@@ -91,6 +92,28 @@ NAME_RE = re.compile(r"^[a-z0-9._-]{2,30}$")      # allowed usernames
 # disable it or remove it - only the main admin can change its own password. Change the name here if needed.
 MAIN_ADMIN = "ashref"
 MIN_PASSWORD = 8                                  # for new / changed passwords (old ones keep working)
+# QA FIX QA-7 (PRODUCTION 2026-12-19, user: "yes start step 1 login and security"; same as the test site): before, any 8 characters were enough ("password" was
+# accepted). New / changed passwords now also need a letter AND a number, must not be a well-known password and must
+# not contain the username. Passwords saved before keep working.
+COMMON_PASSWORDS = {"password", "password1", "password12", "password123", "passw0rd", "12345678", "123456789",
+                    "1234567890", "qwerty123", "qwertyui", "abc12345", "abcd1234", "11111111", "00000000",
+                    "iloveyou1", "welcome1", "welcome123", "admin123", "admin1234", "letmein1", "fragrant1",
+                    "fragrantsouq", "fragrantsouq1", "perfume1", "perfume123", "dubai123", "uae12345"}
+
+
+def password_problem(pw, username=""):
+    """None when the new password is good enough, else the message shown to the admin (QA-7)."""
+    if len(pw) < MIN_PASSWORD:
+        return f"Password must have at least {MIN_PASSWORD} characters."
+    if not re.search(r"[A-Za-z]", pw) or not re.search(r"[0-9]", pw):
+        return "Password must have at least one letter and one number."
+    if pw.lower() in COMMON_PASSWORDS:
+        return "This password is too easy to guess. Please choose another one."
+    if username and len(username) >= 3 and username.lower() in pw.lower():
+        return "The password must not contain the username."
+    return None
+
+
 MAX_TRIES = 5                                     # wrong passwords in a row ...
 LOCK_MINUTES = 15                                 # ... -> username locked for this long
 
@@ -182,6 +205,10 @@ PATH_PERMISSIONS = [
     ("GET", re.compile(r"^/shopify-prices/(run|test)$"), "pricing.update"),
     ("GET", re.compile(r"^/(item-master|brand-sku)/load$"), "items.edit"),
     ("GET", re.compile(r"^/bundle/airtable/preview$"), "bundles.edit"),
+    # QA FIX D9 (PRODUCTION 2026-12-19, user: "yes start step 1 login and security"; same as the test site): these pages show our prices. Before, every login could open
+    # them (e.g. a role with only the photo extractor). Several permissions = one of them is enough.
+    ("GET", re.compile(r"^/item-master(/|$)"), ("competitor.view", "items.edit")),
+    ("GET", re.compile(r"^/bundle(/|$)"), ("competitor.view", "bundles.edit")),
     ("GET", re.compile(r"^/competitor/(match-[a-z]+|load-fi|load-our-links)$"), "competitor.match"),
     ("GET", re.compile(r"^/(?!newdb)[a-z0-9-]+/(run|test|load|check)$"), "competitor.match"),   # shop downloads
     ("POST", re.compile(r"^/samawa/run$"), "competitor.match"),
@@ -195,6 +222,12 @@ PATH_PERMISSIONS = [
     ("GET", re.compile(r"^/customers(/|$)"), "crm.view"),               # CRM -> Customers (customers.py, production 2026-12-18)
     ("GET", re.compile(r"^/whatsapp$"), "crm.view"),                    # CRM -> WhatsApp messages (whatsapp.py, production 2026-12-18)
 ]
+
+
+
+def allowed(need):
+    """True when the logged-in role has the needed permission (one of them, when several are given)."""
+    return not need or any(can(p) for p in ((need,) if isinstance(need, str) else need))
 
 
 def needed_permission(method, path):
@@ -212,7 +245,14 @@ NO_RIGHT_HTML = """<!doctype html><html><head><title>Not allowed</title>
  div{max-width:420px;background:#252420;border:1px solid #3a3833;border-radius:16px;padding:28px}
  a{color:#f2d675}</style></head><body><div><h2 style="margin-top:0">Not allowed</h2>
 <p>Your role does not allow this page. Ask an admin (Settings &rarr; Role management).</p>
-<p><a href="/item-master">Item Master</a> &middot; <a href="/logout">Log out</a></p></div></body></html>"""
+<p>@@LINKS@@<a href="/logout">Log out</a></p></div></body></html>"""
+
+
+def no_right_page():
+    """'Not allowed' page with links only to pages this role can open (QA FIX D9)."""
+    links = [("/item-master", "Item Master"), ("/extractor/", "Photo extractor"), ("/orders", "Orders")]
+    return NO_RIGHT_HTML.replace("@@LINKS@@", "".join(
+        f'<a href="{u}">{name}</a> &middot; ' for u, name in links if allowed(needed_permission("GET", u))))
 
 
 def users_db():
@@ -377,11 +417,83 @@ def check_login(username, password):
         conn.close()
 
 
-def current_role(username):
+def password_mark(row):
+    """Short code made from the user's saved password hash. QA FIX D2 (PRODUCTION 2026-12-19, user: "yes start step 1 login and security"; same as the test site):
+    it is kept in the login cookie; a new password gives another code, so every older login of that user stops working.
+    The password or its hash cannot be read back from it."""
+    return hmac.new(str(current_app.secret_key).encode(), (row.get("password_hash") or "").encode(),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+# QA FIX QA-6 (PRODUCTION 2026-12-19, user: "yes start step 1 login and security"; same as the test site): Log out really ends THAT login.
+# Before, the login lived only in the browser cookie: a copy of the cookie taken before "Log out" (e.g. on a shared
+# computer) kept working for up to 30 days. Now every login gets its own random number (session "sid"); Log out writes
+# that number into the small table ended_logins and a cookie with an ended number is logged out at once.
+# Only that one login ends (the same user on the phone or another computer stays logged in).
+ENDED_CREATE = """CREATE TABLE IF NOT EXISTS ended_logins (
+    sid       TEXT PRIMARY KEY,                 -- the random number of one login (never the password)
+    username  TEXT,
+    ended_at  TIMESTAMPTZ NOT NULL DEFAULT NOW())"""
+_ended_ready = {"ok": False}
+
+
+def _ended_table(cur):
+    if not _ended_ready["ok"]:
+        cur.execute(ENDED_CREATE)
+        _ended_ready["ok"] = True
+
+
+def login_ended(sid):
+    """True when this login was ended with Log out. A database problem -> False (the other checks still run)."""
+    if not sid:
+        return False
+    try:
+        conn, cur = users_db()
+        try:
+            _ended_table(cur)
+            cur.execute("SELECT 1 FROM ended_logins WHERE sid = %s", (sid,))
+            ended = cur.fetchone() is not None
+            conn.commit()
+            return ended
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as ex:
+        auth_log(f"[AUTH] Could not check ended logins: {ex}")
+        return False
+
+
+def end_login(sid, username):
+    """Log out: this login's number is written down, so a copy of the cookie no longer works.
+    Numbers older than 31 days are removed (a login lasts 30 days at most)."""
+    if not sid:
+        return
+    try:
+        conn, cur = users_db()
+        try:
+            _ended_table(cur)
+            cur.execute("INSERT INTO ended_logins (sid, username) VALUES (%s, %s) ON CONFLICT (sid) DO NOTHING",
+                        (sid, username))
+            cur.execute("DELETE FROM ended_logins WHERE ended_at < NOW() - INTERVAL '31 days'")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as ex:
+        auth_log(f"[AUTH] Logout of '{username}': could not write down the ended login ({ex})")
+
+
+def current_role(username, mark=None):
     """(role, permissions) of a logged-in user right now (so a disabled / removed user is logged out at once,
-    and a role change works at the next click). role None = no longer allowed."""
+    and a role change works at the next click). role None = no longer allowed.
+    mark None = a login from before QA FIX D2 (no password code yet): allowed, require_login gives it the code."""
     row = db_user(username)
-    return (row["role"], row["perms"]) if row and row["active"] else (None, set())
+    if not row or not row["active"]:
+        return None, set()
+    if mark is not None and not hmac.compare_digest(str(mark), password_mark(row)):   # QA FIX D2: new password
+        auth_log(f"[AUTH] '{username}': password changed after this login -> log in again")
+        return None, set()
+    return row["role"], row["perms"]
 
 
 def is_admin():
@@ -431,13 +543,24 @@ def init_auth(app):
         g.role = None
         g.perms = set()
         if g.user:
-            g.role, g.perms = current_role(g.user)   # checked every time: disabled/removed users are logged out
+            g.role, g.perms = current_role(g.user, session.get("pw"))   # checked every time: disabled/removed users are logged out
             if g.role is None:
-                auth_log(f"[AUTH] '{g.user}' is disabled or removed -> logged out")
+                auth_log(f"[AUTH] '{g.user}' is disabled, removed or has a new password -> logged out")
                 session.clear()
                 g.user = None
-            elif session.get("role") != g.role:
-                session["role"] = g.role
+            elif login_ended(session.get("sid")):                       # QA-6: this login was ended with Log out
+                auth_log(f"[AUTH] '{g.user}': this login was ended with Log out (copied cookie?) -> logged out")
+                session.clear()
+                g.user, g.role, g.perms = None, None, set()
+            else:
+                if session.get("role") != g.role:
+                    session["role"] = g.role
+                # D2 + QA-6 (PRODUCTION 2026-12-19, user: "yes start step 1 login and security"): a login from before this change is NOT logged out (the test site
+                # logged everyone out once); it gets its password code and its own number now.
+                if not session.get("pw"):
+                    session["pw"] = password_mark(db_user(g.user) or {})
+                if not session.get("sid"):
+                    session["sid"] = secrets.token_urlsafe(24)
         if request.path in OPEN_PATHS:
             return None
         if request.path == "/mcp" or request.path.startswith("/mcp/"):   # MCP endpoint: own secret key (mcp_server.py)
@@ -456,10 +579,10 @@ def init_auth(app):
             if request.method == "POST":
                 auth_log(f"[AUTH] {g.user} -> {request.method} {request.path}")   # who changed what
             need = needed_permission(request.method, request.path)      # role management (2026-12-11)
-            if need and not can(need):
+            if not allowed(need):                                       # QA FIX D9: one of several is enough
                 auth_log(f"[ROLES] Refused: {g.user} ({g.role}) has no '{need}' for {request.method} {request.path}")
                 if request.method == "GET" and not request.is_json:
-                    return NO_RIGHT_HTML, 403
+                    return no_right_page(), 403
                 return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
             return None
         if request.method != "GET" or request.is_json:
@@ -540,6 +663,8 @@ def login():
             session.permanent = True
             session["user"] = user
             session["role"] = role
+            session["pw"] = password_mark(db_user(user) or {})        # QA FIX D2: login ends when the password changes
+            session["sid"] = secrets.token_urlsafe(24)                 # QA-6: own number of this login (Log out ends it)
             auth_log(f"[AUTH] Login OK: {user} ({role})")
             return redirect(nxt)
         time.sleep(1)                                         # slows down password guessing
@@ -551,6 +676,7 @@ def login():
 @auth_bp.route("/logout")
 def logout():
     auth_log(f"[AUTH] Logout: {session.get('user')}")
+    end_login(session.get("sid"), session.get("user"))           # QA-6: a copy of this cookie stops working too
     session.clear()
     return redirect("/login")
 
@@ -592,8 +718,8 @@ def users_add():
     auth_log(f"[USERS] {g.user} -> add '{name}' ({role})")
     if not NAME_RE.match(name):
         return back(error="Username: 2-30 characters, only letters, numbers, . _ -")
-    if len(pw) < MIN_PASSWORD:
-        return back(error=f"Password must have at least {MIN_PASSWORD} characters.")
+    if (bad := password_problem(pw, name)):                     # QA-7: letter + number, not too easy
+        return back(error=bad)
     if db_user(name):
         return back(error=f"User '{name}' already exists.")
     conn, cur = users_db()
@@ -617,8 +743,8 @@ def users_password(name):
     if (err := editable(name, "password")):
         return back(error=err)
     pw = request.form.get("password") or ""
-    if len(pw) < MIN_PASSWORD:
-        return back(error=f"Password must have at least {MIN_PASSWORD} characters.")
+    if (bad := password_problem(pw, name)):                     # QA-7: letter + number, not too easy
+        return back(error=bad)
     conn, cur = users_db()
     t, rc, _ = utab()
     cur.execute(f"UPDATE {t} SET password_hash = %s, failed_logins = 0, locked_until = NULL "
@@ -628,8 +754,10 @@ def users_password(name):
     conn.commit()
     cur.close()
     conn.close()
-    auth_log(f"[USERS] {g.user} changed the password of '{name}'")
-    return back(msg=f"Password of '{name}' changed.")
+    if name == g.user:                                      # QA FIX D2: own password -> this login stays, others end
+        session["pw"] = password_mark(db_user(name) or {})
+    auth_log(f"[USERS] {g.user} changed the password of '{name}' -> its other logins are ended")
+    return back(msg=f"Password of '{name}' changed. Its older logins are logged out.")
 
 
 @auth_bp.route("/settings/users/<name>/role", methods=["POST"])
