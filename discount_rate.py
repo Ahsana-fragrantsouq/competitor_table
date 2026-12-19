@@ -112,11 +112,13 @@ DISCOUNT_HTML = """
   {# -- input: the rate in % -- #}
   <label for="rate">Discount below the cheapest in-stock competitor</label>
   <div class="drow">
+    {# QA FIX QA-8 (2026-12-18, user: "fix QA-6 to QA-9"): roles without 'settings.pricing' only SEE the rate #}
     <input id="rate" name="rate" type="number" min="{{ min_rate }}" max="{{ max_rate }}" step="0.1" required
-           value="{{ '%g' % rate if rate is not none else '' }}" placeholder="e.g. 5">
+           value="{{ '%g' % rate if rate is not none else '' }}" placeholder="e.g. 5"{% if not can('settings.pricing') %} readonly{% endif %}>
     <span class="pct">%</span>
-    <button type="submit">Save</button>
+    {% if can('settings.pricing') %}<button type="submit">Save</button>{% endif %}
   </div>
+  {% if not can('settings.pricing') %}<p class="hint">Only roles allowed to change the discount rate can change this (Settings &rarr; Role management).</p>{% endif %}
   {# -- example with the saved rate -- #}
   {% if rate is not none %}<p class="hint">Example: cheapest competitor AED 100 &rarr; with {{ '%g' % rate }}% the suggested price is
      AED {{ '%g' % (100 - rate) }}.</p>{% endif %}
@@ -234,11 +236,14 @@ BRAND_HTML = """
 <form class="dform" method="post" action="{{ brand_url }}" id="bdform"
       onsubmit="if (event.submitter && event.submitter.name === 'brand_key') return true; var n=this.querySelectorAll('input[name=brand]:checked').length; console.log('[DISCOUNT-BRAND] Save: ' + this.rate.value + '% for ' + n + ' brands'); if(!n){alert('Tick at least one brand'); return false;}">
   <label for="brate">Brand discount (own % for chosen brands)</label>
+  {# QA FIX QA-8 (2026-12-18): Save / Remove / brand picker only for roles with 'settings.pricing'; others see the list #}
+  {% if can('settings.pricing') %}
   <div class="drow">
     <input id="brate" name="rate" type="number" min="{{ min_rate }}" max="{{ max_rate }}" step="0.1" required placeholder="e.g. 5">
     <span class="pct">%</span>
     <button type="submit">Save for ticked brands</button>
   </div>
+  {% endif %}
   <p class="hint">All other brands use the common rate{% if rate is not none %} ({{ '%g' % rate }}%){% endif %}.
      Example: Afnan 5% &rarr; cheapest competitor AED 100 &rarr; suggested AED 95.</p>
   {% if bsaved %}<p class="ok">{{ bsaved }}</p>{% endif %}
@@ -250,12 +255,13 @@ BRAND_HTML = """
     {% for r in rows %}
     <tr><td><b>{{ r.brand }}</b></td><td>{{ '%g' % r.rate }}%</td>
         <td class="muted">{{ r.updated_by or '-' }}{% if r.updated_at %}, {{ r.updated_at.strftime('%d %b %Y') }}{% endif %}</td>
-        <td><button type="submit" class="bdremove" formaction="{{ brand_url }}/remove" formnovalidate
+        <td>{% if can('settings.pricing') %}<button type="submit" class="bdremove" formaction="{{ brand_url }}/remove" formnovalidate
                     name="brand_key" value="{{ r.brand_key }}"
-                    onclick="return confirm('Remove the own % of {{ r.brand }}? It will use the common rate again.')">Remove</button></td></tr>
+                    onclick="return confirm('Remove the own % of {{ r.brand }}? It will use the common rate again.')">Remove</button>{% endif %}</td></tr>
     {% endfor %}
   </table>
   {% else %}<p class="hint">No brand has its own % yet.</p>{% endif %}
+  {% if can('settings.pricing') %}
   {# -- pick brands (search + tick) -- #}
   <input type="search" class="bdsearch" placeholder="Search brands..." oninput="bdFilter(this.value)">
   <div class="bdlist">
@@ -265,6 +271,7 @@ BRAND_HTML = """
     {% endfor %}
   </div>
   <p class="note">Saving or removing recalculates all suggested prices (automatic brands follow).</p>
+  {% endif %}
 </form>
 <style>
  .bdtable{width:100%;border-collapse:collapse;margin:10px 0 14px}
