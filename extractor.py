@@ -675,6 +675,7 @@ def search_page():
 
 @extractor_bp.route("/m/data")
 def phone_data():
+    import auth
     conn = _conn()
     try:
         master_items = get_master_items(conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor))
@@ -682,7 +683,9 @@ def phone_data():
         return f"Database error: {e}", 502
     finally:
         conn.close()
-    return render_template("extractor/m_data.html", master_items=master_items)
+    # PRODUCTION (2026-12-19, user: "in mobile photo extractor app view link is not there"): can_view -> View link (same rule as /data)
+    return render_template("extractor/m_data.html", master_items=master_items,
+                           can_view=auth.allowed(auth.needed_permission("GET", "/item-master")))
 
 
 @extractor_bp.route("/data")

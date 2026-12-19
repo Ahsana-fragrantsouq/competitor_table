@@ -63,6 +63,14 @@
     .airtable-btn { background: var(--airtable); color: #fff; font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: 8px; }
     .airtable-btn:disabled { background: var(--field); color: var(--muted); }
     .matched { font-size: 12px; color: var(--green); }
+    /* PRODUCTION (2026-12-19, user: "in mobile photo extractor app view link is not there"): same View link as the computer page
+       (white button, text = Generate SKU's green, light green when pressed; same size as Generate SKU) */
+    a.view-link { display: inline-block; box-sizing: border-box; min-width: 120px; text-align: center; white-space: nowrap;
+                  font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: 8px; text-decoration: none;
+                  background: #fff; color: var(--airtable); border: 1px solid var(--airtable); }
+    a.view-link:hover, a.view-link:active { background: #a8dcb9; color: #075c2d; }
+    .airtable-btn { min-width: 120px; }
+    .not-in-im { font-size: 12px; color: var(--muted); }
 
     footer {
       padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
@@ -155,6 +163,9 @@
 
 // Saved data is placed by Flask in the <script id="saved-data"> block above.
 const DATA = JSON.parse(document.getElementById('saved-data').textContent);
+// PRODUCTION (2026-12-19, user: "in mobile photo extractor app view link is not there"): item has a SKU that is in Item Master -> "View link" opens that product
+// (only for roles that may open Item Master, like the computer page)
+const CAN_VIEW = {{ (can_view or false)|tojson }};
 
 
 const $ = (id) => document.getElementById(id);
@@ -215,8 +226,10 @@ function masterCard(r) {
         </div>
         <div class="card-actions">
           ${r.image_url ? `<a class="photo-link" href="${esc(r.image_url)}" target="_blank" rel="noopener">View photo</a>` : '<span></span>'}
-          ${r.sku ? '<span class="matched">SKU matched</span>'
-                  : `<button type="button" class="airtable-btn" data-id="${r.id}">Generate SKU</button>`}
+          ${!r.sku ? `<button type="button" class="airtable-btn" data-id="${r.id}">Generate SKU</button>`
+            : CAN_VIEW && r.im_sku ? `<a class="view-link" target="_blank" href="/item-master?q=${encodeURIComponent(r.im_sku + ',')}">View link</a>`
+            : CAN_VIEW ? '<span class="not-in-im">Not in Item Master</span>'
+            : '<span class="matched">SKU matched</span>'}
         </div>
         <div class="when">${when(r.updated_at)}</div>
       </div>
@@ -337,7 +350,7 @@ $('updateSkusBtn').addEventListener('click', async () => {
 
     updates.forEach((u) => {
       const row = DATA.master_table.find((r) => r.id === u.id);
-      if (row) row.sku = u.sku || null;
+      if (row) row.sku = row.im_sku = u.sku || null;   // only Item Master SKUs are accepted -> View link
       delete skuEdits[u.id];
     });
     log(`Updated ${data.updated} SKU(s)`);
@@ -442,7 +455,7 @@ $('skuSheetGo').addEventListener('click', async () => {
     if (res.status === 401) return toLogin();
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `status ${res.status}`);
-    row.sku = p.dataset.sku;
+    row.sku = row.im_sku = p.dataset.sku;            // one of our Item Master products -> View link
     row.product_name = p.dataset.pname;
     delete skuEdits[row.id];
     closeSheet();
@@ -488,6 +501,7 @@ async function generateSku(btn, row, notThese = []) {
     }
 
     row.sku = data.sku;
+    row.im_sku = data.sku;          // just made / found in Item Master -> View link (same as the computer page)
     delete skuEdits[id];
     log(`Airtable #${id} created | SKU ${data.sku}`);
     setMsg(data.existing ? `This item already has SKU ${data.sku}. No new product was made.`   // QA FIX D7
