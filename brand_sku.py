@@ -221,6 +221,16 @@ def create_brand(conn, name, prefix, user):
             return None, f"SKU prefix {prefix} is already used by products (e.g. {row[0]})"
     cur.execute("INSERT INTO brand_sku (brand, sku_prefix, next_sku_number, created_by, updated_at) "
                 "VALUES (%s, %s, %s, %s, NOW())", (name, prefix, FIRST_SKU_NUMBER, user))
+    # QA FIX D5 (PRODUCTION 2026-12-19, user: "yes start step 3", same as the test site): also in the new Brands table, so the brand is in the Photo extractor's
+    # brand list at once (before: only after its first product). Same save: both tables or none.
+    # The new table takes prefixes of 3-4 capital letters that are still free; another prefix is left empty there.
+    cur.execute("SELECT to_regclass('core.brands') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute("""INSERT INTO core.brands (name, sku_prefix, next_sku_number, created_by)
+                       SELECT %s, CASE WHEN %s ~ '^[A-Z]{3,4}$' AND NOT EXISTS (
+                                           SELECT 1 FROM core.brands WHERE sku_prefix = %s) THEN %s END, %s, %s
+                       ON CONFLICT (name) DO NOTHING""",
+                    (name, prefix, prefix, prefix, FIRST_SKU_NUMBER, user))
     conn.commit()
     log(f"[BRAND-SKU] {user} created brand '{name}' prefix {prefix}, next SKU {prefix}{FIRST_SKU_NUMBER}")
     return {"brand": name, "sku_prefix": prefix, "next_sku_number": FIRST_SKU_NUMBER}, None
