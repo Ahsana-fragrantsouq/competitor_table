@@ -347,6 +347,8 @@ def link_save():
         if shop == "ff":
             HOOKS["link_sisters"](cur, fid)            # Branded Perfume + Essenzi follow the French Fragrance link
         HOOKS["recalc_one"](cur, fid)                  # least + suggested price of this product
+        import newdb                                   # QA FIX D1 (2026-12-15): the page shows the new price at once
+        newdb.mirror_links_safe(cur, fid, shop, "LINK-EDIT")
         ch.done()                                      # QA FIX M6
         conn.commit()
     finally:
@@ -399,6 +401,8 @@ def set_link(cur, fid, shop, link, name, price, stock, user, recalc=True):
         if shop == "ff":
             HOOKS["link_sisters"](cur, fid)
         HOOKS["recalc_one"](cur, fid)
+        import newdb                                  # QA FIX D1 (2026-12-15): the page shows the new price at once
+        newdb.mirror_links_safe(cur, fid, shop, "NEW-LINK")
 
 
 @link_bp.get(SEARCH_URL)

@@ -3009,6 +3009,8 @@ def ct_suggestion_route():
         if shop == "ff":
             link_sisters_for(cur, fid)            # Branded Perfume / Essenzi follow the French Fragrance link
         least_for(cur, fid)
+        import newdb                              # QA FIX D1 (2026-12-15): the page shows the new price at once
+        newdb.mirror_links_safe(cur, fid, shop, "SUGGEST")
         ch.done()
         conn.commit()
         log(f"[SUGGEST] OK: {fid} {label} -> {name} | AED {price} | {stock}")
