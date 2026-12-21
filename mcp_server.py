@@ -552,10 +552,12 @@ if MCP_WRITE:
 # Only decides what Claude is offered; the website button checks it again. Not in the list = nobody who signed in.
 TOOL_PERMISSION = {
     **{n: "competitor.view" for n in ("search_products", "get_product", "price_gaps", "list_shops", "search_shop",
-                                      "list_bundles", "run_status")},
+                                      "run_status")},
+    # PRODUCTION (2026-12-19, user: "seperate options for create ,edit ,delete"): same ticks as the website
+    "list_bundles": "bundles.view", "create_bundle": "bundles.create", "update_bundle": "bundles.edit",
+    "delete_bundle": "bundles.delete",
     **{n: "pricing.update" for n in ("update_price", "set_lop_mop", "set_skip_auto")},
     **{n: "competitor.match" for n in ("answer_suggestion", "set_link", "remove_link", "add_new_link")},
-    **{n: "bundles.edit" for n in ("create_bundle", "update_bundle", "delete_bundle")},
     **{n: "items.edit" for n in ("set_stock", "edit_item")},
 }
 

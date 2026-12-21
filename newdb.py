@@ -2186,6 +2186,7 @@ def move_logins(cur, report):
                     WHERE active AND username NOT IN (SELECT lower(username) FROM public.app_users)
                 RETURNING username""")
     report["users_only_in_old_copy_disabled"] = [r[0] for r in cur.fetchall()]
+    auth._ensure_split(cur)               # 2026-12-19: Create / Edit / Delete / View permissions (auth.SPLIT_PERMISSIONS)
     cur.execute("SELECT code FROM ops.permissions")
     have = {r[0] for r in cur.fetchall()}
     missing = [c for c in auth.ALL_PERMISSIONS if c not in have]

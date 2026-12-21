@@ -16,6 +16,10 @@ Rules:
     are never removed (User is the role a new user starts with).
   - Works after /newdb-users/run?secret=... (logins moved to ops.users). Before that the page says so and saves nothing.
   - Every change is written to Change history (ops.audit_log, table "ops.roles").
+  - PRODUCTION (2026-12-19, user: "in role management Need option to select create, edit, delete separately at access
+    management. seperate options for create ,edit ,delete ( checkbox near heading to view)"): Item Master, Bundles
+    and CRM have View (tick next to the heading) + Create + Edit + Delete. Ticking Create / Edit / Delete also ticks
+    View (you cannot change what you cannot see); unticking View unticks them. Competitor table: View = its heading tick.
 
 Where things are:
   SECTION 1  PERMISSION_HELP  -> what each permission opens (shown under its tick box)
@@ -42,21 +46,31 @@ GROUPS = [("competitor", "Competitor table"), ("pricing", "Prices"), ("settings"
           ("items", "Item Master"), ("bundles", "Bundles"), ("extractor", "Photo extractor"),
           ("crm", "CRM"), ("purchasing", "Purchasing"), ("users", "Users")]
 PERMISSION_HELP = {
-    "competitor.view": "Competitor table, Competitors, Brands Store, Item Master and Bundles pages",
+    "competitor.view": "Competitor table, Competitors and Brands Store pages",
     "competitor.match": "OK / Not OK, Edit link, Add new link, Manual sync, Run again, shop downloads and matching",
     "pricing.update": "Update price, LOP / MOP, Skip automatic price, Load prices from Shopify",
     "settings.pricing": "Auto discount rate, brand rates, automatic brands, daily update times",
-    "items.edit": "Item Master: Create / Edit / Delete, Give SKU, barcode, stock, description, Create in website, "
-                  "Brands: Create new + Refresh, Change history",
-    "bundles.edit": "Bundles: Create / Edit / Delete, load from Airtable, Create in website, description",
-    "crm.view": "(CRM pages are not built yet)",
-    "crm.edit": "(CRM pages are not built yet)",
+    # 2026-12-19: Create / Edit / Delete separately, View = the tick next to the heading
+    "items.view": "Item Master pages (Item Master, Run history, Brands)",
+    "items.create": "Create a new item, Brands: Create new, Create in website",
+    "items.edit": "Edit, barcode, stock, description, Load from Airtable, Brands: Refresh, "
+                  "Sync the stock, Change history",
+    "items.delete": "Delete (Item Master card)",
+    "bundles.view": "Bundles pages",
+    "bundles.create": "Create bundle, Preview / Load bundles from Airtable, Create / Update in website",
+    "bundles.edit": "Edit, Create product description",
+    "bundles.delete": "Delete (bundle card)",
+    "crm.view": "CRM: Orders, Customers and WhatsApp messages pages",
+    "crm.create": "Create new order, Create new customer",
+    "crm.edit": "Type a payment reference",
+    "crm.delete": "Remove order, Remove customer",
     "crm.campaigns": "(CRM pages are not built yet)",
     "extractor.use": "Photo extractor: every page and button",
     "purchasing.edit": "(Purchasing pages are not built yet)",
     "users.manage": "Settings -> User management and Role management",
 }
 FIXED_ROLE = "main_admin"                     # always everything, never changed
+SPLIT_GROUPS = ("items", "bundles", "crm")    # Create / Edit / Delete need View (2026-12-19)
 
 
 def back(msg=None, error=None):
@@ -69,7 +83,12 @@ ROLES_CSS = """
  .rcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
  .rhead{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
  .rhead b{font-size:18px} .rhead .umeta{margin:0}
- .rgroup{margin-top:12px} .rgroup>span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+ .rgroup{margin-top:12px}
+ .rgtitle{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+ .rgtitle>span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+ .rview{display:flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+ .rview input{width:16px;height:16px;accent-color:#f2d675}
+ .rgroup.split .rperm{padding-left:4px}
  .rperm{display:flex;gap:10px;align-items:flex-start;padding:6px 0;font-size:15px}
  .rperm input{width:18px;height:18px;margin-top:2px;accent-color:#f2d675;flex-shrink:0}
  .rperm small{display:block;color:var(--muted);font-size:13px;margin-top:2px}
@@ -108,8 +127,13 @@ ROLES_HTML = """
     <div class="rhead"><b>{{ r.name }}</b>
       <span class="umeta">{{ r.users }} user{{ '' if r.users == 1 else 's' }}{% if r.description %} · {{ r.description }}{% endif %}</span></div>
     {% for gkey, glabel in groups %}{% set ps = r.perms_in[gkey] %}{% if ps %}
-    <div class="rgroup"><span>{{ glabel }}</span>
-      {% for p in ps %}
+    {# 2026-12-19: the group's ".view" permission = the tick next to the heading; Create / Edit / Delete below #}
+    {% set vcode = gkey ~ '.view' %}{% set v = ps|selectattr('code', 'equalto', vcode)|list|first %}
+    <div class="rgroup{{ ' split' if gkey in split_groups else '' }}" data-group="{{ gkey }}">
+      <div class="rgtitle"><span>{{ glabel }}</span>
+      {% if v %}<label class="rview" title="{{ help.get(v.code, v.description) }}"><input type="checkbox" name="perm" class="viewbox" value="{{ v.code }}"{{ ' checked' if v.on else '' }}{{ ' disabled' if r.fixed or not moved else '' }}> View</label>{% endif %}
+      </div>
+      {% for p in ps if p.code != vcode %}
       <label class="rperm"><input type="checkbox" name="perm" value="{{ p.code }}"{{ ' checked' if p.on else '' }}{{ ' disabled' if r.fixed or not moved else '' }}>
         <span>{{ p.description }}<small>{{ help.get(p.code, '') }}</small></span></label>
       {% endfor %}
@@ -126,7 +150,23 @@ ROLES_HTML = """
   </form>
   {% endfor %}
 </div>
-<script>console.log("[ROLES] Page: {{ roles|length }} roles, role management {{ 'on' if moved else 'not switched on yet' }}");</script>
+<script>
+console.log("[ROLES] Page: {{ roles|length }} roles, role management {{ 'on' if moved else 'not switched on yet' }}");
+// 2026-12-19: Item Master / Bundles / CRM - ticking Create / Edit / Delete ticks View; unticking View unticks them
+document.querySelectorAll(".rgroup.split").forEach(function (grp) {
+  var view = grp.querySelector(".viewbox");
+  if (!view) return;
+  var others = grp.querySelectorAll(".rperm input[name=perm]");
+  view.addEventListener("change", function () {
+    if (!view.checked) others.forEach(function (i) { if (i.checked) { i.checked = false; console.log("[ROLES] View off -> " + i.value + " off"); } });
+  });
+  others.forEach(function (i) {
+    i.addEventListener("change", function () {
+      if (i.checked && !view.checked) { view.checked = true; console.log("[ROLES] " + i.value + " on -> " + view.value + " on"); }
+    });
+  });
+});
+</script>
 {% endif %}
 """
 
@@ -135,6 +175,7 @@ def render_box():
     """Role management box for Settings (competitors_page.py SECTION 8b2)."""
     allowed = auth.can("users.manage")
     roles, moved = [], False
+    auth.ensure_split_permissions()                       # 2026-12-19: Create / Edit / Delete ticks exist
     try:
         conn, cur = auth.users_db()
         try:
@@ -165,7 +206,7 @@ def render_box():
         return f'<p class="err">Role management could not be loaded: {ex}</p>'
     log(f"[ROLES] Page opened by {g.get('user')}: {len(roles)} roles, moved={moved}")
     return render_template_string(ROLES_HTML, roles=roles, groups=GROUPS, help=PERMISSION_HELP, moved=moved,
-                                  allowed=allowed, msg=request.args.get("msg"), error=request.args.get("error"))
+                                  split_groups=SPLIT_GROUPS, allowed=allowed, msg=request.args.get("msg"), error=request.args.get("error"))
 
 
 # ============================================================ SECTION 3: routes
@@ -222,6 +263,9 @@ def roles_save():
         cur.execute("SELECT code FROM ops.permissions")
         known = {r["code"] for r in cur.fetchall()}
         wanted &= known
+        for gk in SPLIT_GROUPS:                     # 2026-12-19: Create / Edit / Delete need View (same as the page)
+            if any(p.startswith(gk + ".") and p != gk + ".view" for p in wanted) and gk + ".view" in known:
+                wanted.add(gk + ".view")
         if code == g.get("role") and "users.manage" not in wanted:
             return back(error="You cannot take 'Manage users' away from your own role (you would be locked out).")
         cur.execute("SELECT permission_code FROM ops.role_permissions WHERE role_code = %s", (code,))

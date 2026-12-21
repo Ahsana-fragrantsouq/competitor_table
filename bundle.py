@@ -413,7 +413,8 @@ def _save_bundle(bid):
     Prices / SKUs / names come from OUR database (not from the page). Every product must have stock in Shopify
     (>= its quantity), else nothing is saved and the answer lists the products that block it.
     bid None = INSERT a new bundle, else UPDATE bundle bid."""
-    if not can("bundles.edit"):
+    # 2026-12-19, user: "seperate options for create ,edit ,delete": new bundle = bundles.create, change one = bundles.edit
+    if not can("bundles.create" if bid is None else "bundles.edit"):
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     what = "Add" if bid is None else f"Edit #{bid}"
@@ -986,7 +987,8 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
 
 <div class="info">
   <span id="bcount"><b>{{ rows|length }}</b> bundle{{ '' if rows|length == 1 else 's' }}{% if q %} matching "{{ q }}"{% endif %}.</span>
-  {% if admin %}<span class="tools"><a class="tool" href="/bundle/new">+ Create bundle</a>
+  {# 2026-12-19, user: "seperate options for create ,edit ,delete": Create bundle + Airtable = bundles.create #}
+  {% if can('bundles.create') %}<span class="tools"><a class="tool" href="/bundle/new">+ Create bundle</a>
     {# Airtable import (SECTION 8): Preview = nothing saved; Load = add / update every Airtable bundle. AT_BUTTONS #}
     {% if at_buttons %}<a class="tool line" href="/bundle/airtable/preview" target="_blank">Preview Airtable</a>
     <button type="button" class="tool line" id="atLoad" onclick="loadAirtable(this)">Load bundles from Airtable</button>{% endif %}</span>{% endif %}
@@ -1003,24 +1005,26 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       {% else %}<span class="nolink">Not on fragrantsouq.com</span>{% endif %}
       {# bundle stock = smallest (perfume stock / qty); 0 after Active until or when a perfume was deleted #}
       <div class="stockqty{{ ' out' if b.stock == 0 else '' }}">Stock {{ b.stock if b.stock is not none else '-' }}</div>
-      {% if admin %}
+      {% if can('bundles.create') or can('bundles.edit') or can('bundles.delete') %}
       {# 2026-12-07 (user: "not only delete edit, create description, update in website everything like item master"):
          same buttons, order and messages as Item Master: Edit | Delete | Create in website | Create product description,
          the messages right under the buttons #}
       <div class="btnrow">
         {# Edit -> the edit boxes INSIDE this card (form below); Delete: confirm box -> POST /bundle/delete #}
-        <button type="button" class="edit-btn" onclick="bEditOpen({{ b.id }})">Edit</button>
-        <button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Delete</button>
+        {# 2026-12-19, user: "seperate options for create ,edit ,delete": Edit + description = bundles.edit, Delete = bundles.delete, website = bundles.create #}
+        {% if can('bundles.edit') %}<button type="button" class="edit-btn" onclick="bEditOpen({{ b.id }})">Edit</button>{% endif %}
+        {% if can('bundles.delete') %}<button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Delete</button>{% endif %}
+        {% if can('bundles.create') %}
         {# SECTION 9: Create in website (only ON when there is a description, like Item Master) / Update in website #}
         <button type="button" class="b-btn" id="webbtn-{{ b.id }}" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}"
                 {% if not b.shopify_id and not b.description %}disabled title="Create the product description first"{% endif %}
-                onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button>
+                onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button>{% endif %}
         {# SECTION 10: Create product description (asks before replacing one) #}
-        <button type="button" class="b-btn" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create product description</button>
+        {% if can('bundles.edit') %}<button type="button" class="b-btn" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create product description</button>{% endif %}
         <div class="bmsg" id="shmsg-{{ b.id }}"></div>
         <div class="bmsg" id="dsmsg-{{ b.id }}"></div>
       </div>
-      <div class="hist"><a href="/history?table=bundles&record={{ b.id }}" target="_blank">Change history</a>{% if b.shopify_id %} · <a href="/item-master/history?fi=bundle-{{ b.id }}" target="_blank">Run history</a>{% endif %}</div>
+      <div class="hist">{% if can('items.edit') %}<a href="/history?table=bundles&record={{ b.id }}" target="_blank">Change history</a>{% endif %}{% if b.shopify_id %}{% if can('items.edit') %} · {% endif %}<a href="/item-master/history?fi=bundle-{{ b.id }}" target="_blank">Run history</a>{% endif %}</div>
       {% endif %}
     </div>
   </div>
@@ -1063,7 +1067,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
 
   {# Edit boxes INSIDE the card, hidden until Edit is clicked (like Item Master's item_edit.EDIT_FORM).
      data-b = the bundle as saved (put back on Cancel); the products rows are drawn by bEditDraw() #}
-  {% if admin %}
+  {% if can('bundles.edit') %}
   <form class="editbox" id="bedit-{{ b.id }}" hidden data-b='{{ b.edit|tojson }}' onsubmit="bEditSave({{ b.id }}, this); return false;">
     <div class="editgrid">
       <div class="wide"><label>Bundle title</label><input name="title" maxlength="300" oninput="this.dataset.touched = '1'; bEditSum({{ b.id }})"></div>
@@ -1101,7 +1105,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
   <div class="date">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</div>
 </div>
 {% else %}
-<div class="empty">No bundles{% if q %} matching "{{ q }}"{% endif %}.{% if admin and not q %} <a href="/bundle/new" style="color:var(--gold)">Create the first one</a>.{% endif %}</div>
+<div class="empty">No bundles{% if q %} matching "{{ q }}"{% endif %}.{% if can('bundles.create') and not q %} <a href="/bundle/new" style="color:var(--gold)">Create the first one</a>.{% endif %}</div>
 {% endfor %}
 <script>
   // ---- Load bundles from Airtable (admins, bundle.py SECTION 8): add new / update same ones, then reload ----
@@ -1413,7 +1417,7 @@ def bundle_new():
     import shopify_create as sc
     nav_html, nav_css = _nav("bundle-new")
     log(f"[BUNDLE] {g.get('user')} opened Create bundle form")
-    return render_template_string(FORM_HTML, nav_html=nav_html, nav_css=nav_css, admin=can("bundles.edit"),
+    return render_template_string(FORM_HTML, nav_html=nav_html, nav_css=nav_css, admin=can("bundles.create"),
                                   min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY, sku_join=SKU_JOIN,
                                   shop=sc.SHOP, edit=None, today=today_ae().isoformat())
 
@@ -1583,7 +1587,7 @@ def bundle_list():
 @bundle_bp.post("/bundle/delete")
 def bundle_delete():
     """Delete button on the Bundles list (admins). Body {"id": 12}. Deletes the bundle row; one in Shopify -> Draft there."""
-    if not can("bundles.edit"):
+    if not can("bundles.delete"):   # 2026-12-19: own permission
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         bid = int((request.get_json(silent=True) or {}).get("id"))
@@ -1788,7 +1792,7 @@ def at_make(cur, b):
 @bundle_bp.get("/bundle/airtable/preview")
 def bundle_airtable_preview():
     """Admins: what 'Load bundles from Airtable' WOULD do - field names, how fields are used, first rows. Saves nothing."""
-    if not can("bundles.edit"):
+    if not can("bundles.create"):   # 2026-12-19: own permission
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         recs, known, by_sku = at_read()
@@ -1825,7 +1829,7 @@ def bundle_airtable_preview():
 @bundle_bp.post("/bundle/airtable/load")
 def bundle_airtable_load():
     """Admins: every Airtable 'Bundle offers' row -> table bundles (added, or updated when loaded before)."""
-    if not can("bundles.edit"):
+    if not can("bundles.create"):   # 2026-12-19: own permission
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         recs, known, by_sku = at_read()
@@ -2298,7 +2302,7 @@ def shopify_push(bid, user):
 @bundle_bp.post("/bundle/shopify")
 def bundle_shopify():
     """'Create in website' / 'Update in website' on a bundle card (admins). Body {"id": 12}."""
-    if not can("bundles.edit"):
+    if not can("bundles.create"):   # 2026-12-19: own permission
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     try:
         bid = int((request.get_json(silent=True) or {}).get("id"))

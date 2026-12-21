@@ -1942,9 +1942,9 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
 {# SKU Prefix + Next SKU number are NOT shown - they are only in the database (table brand_sku, brand_sku.py) #}
 {% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
 {# ---- Create new brand (admins): Brand name + SKU prefix -> POST /brand-sku/create (brand_sku.py checks both are new) ---- #}
-{% if can('items.edit') %}
-{# Refresh all (brand_refresh.py) + Create new #}
-<div class="newbrand-bar">@@RF_TOP@@<button type="button" class="newbrand-btn" id="nbopen" onclick="nbOpen()">Create new</button></div>
+{% if can('items.edit') or can('items.create') %}
+{# Refresh all (brand_refresh.py) + Create new. 2026-12-19, user: "seperate options for create ,edit ,delete": Refresh = items.edit, Create new = items.create #}
+<div class="newbrand-bar">{% if can('items.edit') %}@@RF_TOP@@{% endif %}{% if can('items.create') %}<button type="button" class="newbrand-btn" id="nbopen" onclick="nbOpen()">Create new</button>{% endif %}</div>
 @@RF_MSG@@
 @@RF_JS@@
 <form class="newbrand" id="nbform" hidden onsubmit="nbSave(this); return false;">

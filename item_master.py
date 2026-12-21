@@ -794,7 +794,8 @@ CREATE TABLE IF NOT EXISTS item_master_deleted (
 @item_master_bp.post("/item-master/delete")
 def item_master_delete():
     """Admin 'Delete' (in the Edit box): remove ONE product from item_master only."""
-    if not can("items.edit"):
+    # 2026-12-19, user: "seperate options for create ,edit ,delete": own permission items.delete (was items.edit)
+    if not can("items.delete"):
         log(f"[ITEM-DELETE] Refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     fid = ((request.get_json(silent=True) or {}).get("fi_record_id") or "").strip()

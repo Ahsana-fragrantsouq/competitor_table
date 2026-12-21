@@ -132,14 +132,76 @@ _table_ready = False          # set to True after the table was created / update
 # Before /newdb-users/run: logins in app_users, role admin = every permission, user = USER_TODAY.
 # After it (app_users renamed app_users_old): logins in ops.users, each role's permissions in ops.role_permissions,
 # set on Settings -> Role management (roles.py). Code checks a permission with can("items.edit").
-ALL_PERMISSIONS = ("competitor.view", "competitor.match", "pricing.update", "settings.pricing", "items.edit",
-                   "bundles.edit", "crm.view", "crm.edit", "crm.campaigns", "extractor.use", "purchasing.edit",
-                   "users.manage")
+# PRODUCTION (2026-12-19, user: "in role management Need option to select create, edit, delete separately at access
+# management. seperate options for create ,edit ,delete ( checkbox near heading to view)"): Item Master, Bundles and
+# CRM each have View (the tick next to the heading on Role management) + Create + Edit + Delete.
+ALL_PERMISSIONS = ("competitor.view", "competitor.match", "pricing.update", "settings.pricing",
+                   "items.view", "items.create", "items.edit", "items.delete",
+                   "bundles.view", "bundles.create", "bundles.edit", "bundles.delete",
+                   "crm.view", "crm.create", "crm.edit", "crm.delete", "crm.campaigns", "extractor.use",
+                   "purchasing.edit", "users.manage")
+# what a 'user' could do before role management (competitor.view also opened Item Master + Bundles -> their View)
 # PRODUCTION (2026-12-14, user: "add ... role management step by step in production without ... creating any problems"):
 # on production Update price is admins only since 2026-12-08, so a 'user' can only look (same as today). Tick
 # "pricing.update" for the User role on Settings -> Role management to allow Update price again.
-USER_TODAY = ("competitor.view",)                   # what a 'user' could do before role management
+USER_TODAY = ("competitor.view", "items.view", "bundles.view")   # what a 'user' could do before role management
 _moved = {"ok": False}
+
+# The new ticks (2026-12-19). The first time the website starts with this code they are added to ops.permissions and
+# every role that had one of the "from" permissions gets the new one too -> nobody can do less (or more) than before:
+#   View   <- the old page rule (Item Master / Bundles pages opened with competitor.view or the old edit permission)
+#   Create, Delete <- the old edit permission (which was "Create / Edit / Delete")
+# This is done ONCE per new permission (only when it was not there yet), so a tick removed later is never put back.
+SPLIT_PERMISSIONS = [
+    ("items.view", "See the Item Master pages", ("competitor.view", "items.edit")),
+    ("items.create", "Create new Item Master products and brands, Create in website", ("items.edit",)),
+    ("items.delete", "Delete Item Master products", ("items.edit",)),
+    ("bundles.view", "See the Bundles pages", ("competitor.view", "bundles.edit")),
+    ("bundles.create", "Create bundles, load bundles from Airtable, Create in website", ("bundles.edit",)),
+    ("bundles.delete", "Delete bundles", ("bundles.edit",)),
+    ("crm.create", "Create new orders and customers", ("crm.edit",)),
+    ("crm.delete", "Remove orders and customers", ("crm.edit",)),
+]
+SPLIT_DESCRIPTIONS = {"items.edit": "Edit Item Master products", "bundles.edit": "Edit bundles",
+                      "crm.edit": "Edit orders and customers"}
+_split = {"done": False}
+
+
+def ensure_split_permissions(cur=None):
+    """Adds the Create / Delete / View permissions (2026-12-19) to ops.permissions once, see SPLIT_PERMISSIONS.
+    Uses its OWN database connection (so it never saves half of someone else's change)."""
+    if _split["done"]:
+        return
+    try:
+        conn, own = users_db()
+        try:
+            _ensure_split(own)
+            conn.commit()
+            _split["done"] = True
+        finally:
+            own.close()
+            conn.close()
+    except Exception as ex:                                # page still works; tried again at the next click
+        auth_log(f"[ROLES] Could not add the Create / Edit / Delete permissions: {ex}")
+
+
+def _ensure_split(cur):
+    cur.execute("SELECT to_regclass('ops.permissions') IS NOT NULL AND to_regclass('ops.role_permissions') IS NOT NULL")
+    r = cur.fetchone()
+    if not (list(r.values())[0] if isinstance(r, dict) else r[0]):
+        return
+    for code, desc, sources in SPLIT_PERMISSIONS:
+        cur.execute("INSERT INTO ops.permissions (code, description) VALUES (%s, %s) ON CONFLICT (code) DO NOTHING "
+                    "RETURNING code", (code, desc))
+        if cur.fetchone():                                   # new -> same roles as before get it
+            cur.execute("""INSERT INTO ops.role_permissions (role_code, permission_code)
+                           SELECT DISTINCT role_code, %s FROM ops.role_permissions WHERE permission_code = ANY(%s)
+                           ON CONFLICT DO NOTHING RETURNING role_code""", (code, list(sources)))
+            got = [(x["role_code"] if isinstance(x, dict) else x[0]) for x in cur.fetchall()]
+            auth_log(f"[ROLES] New permission {code} added; given to roles that had {'/'.join(sources)}: {got}")
+    for code, desc in SPLIT_DESCRIPTIONS.items():
+        cur.execute("UPDATE ops.permissions SET description = %s WHERE code = %s AND description <> %s",
+                    (desc, code, desc))
 
 
 def logins_moved(cur):
@@ -166,6 +228,7 @@ def role_permissions(cur, role):
         return set()
     if not _moved["ok"]:
         return set(ALL_PERMISSIONS) if role == "admin" else set(USER_TODAY)
+    ensure_split_permissions(cur)                          # 2026-12-19: Create / Edit / Delete ticks (once)
     cur.execute("SELECT permission_code FROM ops.role_permissions WHERE role_code = %s", (role,))
     return {r["permission_code"] for r in cur.fetchall()}
 
@@ -204,11 +267,12 @@ PATH_PERMISSIONS = [
     ("GET", re.compile(r"^/competitor/update-least$"), "pricing.update"),
     ("GET", re.compile(r"^/shopify-prices/(run|test)$"), "pricing.update"),
     ("GET", re.compile(r"^/(item-master|brand-sku)/load$"), "items.edit"),
-    ("GET", re.compile(r"^/bundle/airtable/preview$"), "bundles.edit"),
+    ("GET", re.compile(r"^/bundle/airtable/preview$"), "bundles.create"),
     # QA FIX D9 (PRODUCTION 2026-12-19, user: "yes start step 1 login and security"; same as the test site): these pages show our prices. Before, every login could open
     # them (e.g. a role with only the photo extractor). Several permissions = one of them is enough.
-    ("GET", re.compile(r"^/item-master(/|$)"), ("competitor.view", "items.edit")),
-    ("GET", re.compile(r"^/bundle(/|$)"), ("competitor.view", "bundles.edit")),
+    # 2026-12-19: these pages now need their own View tick (Role management: the tick next to the heading)
+    ("GET", re.compile(r"^/item-master(/|$)"), "items.view"),
+    ("GET", re.compile(r"^/bundle(/|$)"), "bundles.view"),
     ("GET", re.compile(r"^/competitor/(match-[a-z]+|load-fi|load-our-links)$"), "competitor.match"),
     ("GET", re.compile(r"^/(?!newdb)[a-z0-9-]+/(run|test|load|check)$"), "competitor.match"),   # shop downloads
     ("POST", re.compile(r"^/samawa/run$"), "competitor.match"),
@@ -216,8 +280,11 @@ PATH_PERMISSIONS = [
     ("GET", re.compile(r"^/extractor(/|$)"), "extractor.use"),
     ("POST", re.compile(r"^/extractor/"), "extractor.use"),
     ("GET", re.compile(r"^/orders$"), "crm.view"),                      # CRM -> Orders (orders.py, production 2026-12-18)
+    # 2026-12-19: Create / Edit / Delete separately (the routes check theirs too)
+    ("POST", re.compile(r"^/(orders|customers)/new$"), "crm.create"),
+    ("POST", re.compile(r"^/(orders|customers)/remove$"), "crm.delete"),
     ("POST", re.compile(r"^/orders/"), "crm.edit"),
-    ("GET", re.compile(r"^/(orders/(new|find)|customers/new)$"), "crm.edit"),   # Create new order / customer (crm_new.py, production 2026-12-18)
+    ("GET", re.compile(r"^/(orders/(new|find)|customers/new)$"), "crm.create"),   # Create new order / customer (crm_new.py, production 2026-12-18)
     ("POST", re.compile(r"^/customers/"), "crm.edit"),
     ("GET", re.compile(r"^/customers(/|$)"), "crm.view"),               # CRM -> Customers (customers.py, production 2026-12-18)
     ("GET", re.compile(r"^/whatsapp$"), "crm.view"),                    # CRM -> WhatsApp messages (whatsapp.py, production 2026-12-18)
