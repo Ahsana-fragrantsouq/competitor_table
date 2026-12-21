@@ -966,14 +966,19 @@ def api_search():
 
 @extractor_bp.route("/admin/update-sku", methods=["POST"])
 def admin_update_sku():
-    """Type a SKU on a saved item = link it to that product of ours (empty = not in our catalog)."""
+    """Type a SKU on a saved item = link it to that product of ours (empty = not in our catalog).
+    PRODUCTION (2026-12-21, tried on the test site first; user: "when select product matching in list, it take that selected sku like that
+    automatically update that name and other details"): the Generate SKU popup sends "fill": true with the picked SKU
+    -> brand, name, size, concentration and gender of the item become those of the product (a detail that is empty in
+    Item Master keeps what the item had). Condition stays: it is what was seen in the shop. What the AI read stays in
+    raw. The new values go back to the screen in "items"."""
     updates = (request.get_json(silent=True) or {}).get("updates", [])
     if not isinstance(updates, list) or not updates:
         return jsonify({"error": "updates must be a non-empty list"}), 400
     conn = _conn()
     try:
         cur = conn.cursor()
-        updated, unknown = 0, []
+        updated, unknown, filled = 0, [], {}
         for u in updates:
             item_id, sku = int(u["id"]), text(u.get("sku"))
             pid = None
@@ -989,12 +994,29 @@ def admin_update_sku():
                                   created_product_id = CASE WHEN %s IS NULL THEN NULL ELSE created_product_id END
                             WHERE id = %s AND saved""", (pid, "in_catalog" if pid else "new", sku, item_id))
             updated += cur.rowcount
+            if pid and u.get("fill") is True:
+                cur.execute("""UPDATE extractor.items i
+                                  SET brand_text = b.name::text, brand_id = p.brand_id,
+                                      name = COALESCE(NULLIF(btrim(p.perfume_name), ''), i.name),
+                                      size_label = COALESCE(NULLIF(btrim(p.size_label), ''), i.size_label),
+                                      size_ml = CASE WHEN NULLIF(btrim(p.size_label), '') IS NULL THEN i.size_ml
+                                                     ELSE p.size_ml END,
+                                      concentration = COALESCE(NULLIF(btrim(p.concentration), ''), i.concentration),
+                                      gender = COALESCE(p.gender, i.gender)
+                                 FROM core.products p JOIN core.brands b ON b.id = p.brand_id
+                                WHERE i.id = %s AND i.saved AND p.id = %s
+                            RETURNING i.brand_text, i.name, i.size_label, i.concentration, i.gender, p.product_name""",
+                            (item_id, pid))
+                row = cur.fetchone()
+                if row:
+                    filled[item_id] = dict(zip(("brand", "name", "size", "concentration", "gender", "product_name"), row))
         if unknown:
             conn.rollback()
             return jsonify({"error": "No product with SKU " + ", ".join(unknown) + " in Item Master. Nothing saved."}), 400
         conn.commit()
-        log(f"[EXTRACTOR] {g.get('user')}: SKU changed on {updated} item(s)")
-        return jsonify({"updated": updated}), 200
+        log(f"[EXTRACTOR] {g.get('user')}: SKU changed on {updated} item(s)"
+            + (f", details taken from Item Master on {len(filled)}" if filled else ""))
+        return jsonify({"updated": updated, "items": filled}), 200
     except (KeyError, ValueError, TypeError):
         conn.rollback()
         return jsonify({"error": "Each update needs an integer 'id'"}), 400

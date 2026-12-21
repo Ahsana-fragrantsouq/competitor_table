@@ -186,7 +186,8 @@ the "Full reset" JS block further down.
 <script>
 // Generate SKU popup (2026-12-11, user: "show the list of products matching that item and radio button for each
 // product. if click any product apply that product's sku, if there is no matching, no click then create new
-// product, sku etc"). Picked product -> its SKU is put on this item (same as typing it + Update SKUs).
+// product, sku etc"). Picked product -> its SKU is put on this item,
+// and the item gets the product's brand, name, size, concentration and gender (2026-12-21).
 // Nothing picked -> a new product + SKU is made in Item Master (the old Generate SKU).
 // 2026-12-17 (user: "dont occur this same error sku matching again"): when we have similar products, nothing is
 // ticked beforehand: the person must pick the product or "None of these". The server also refuses a new product
@@ -295,7 +296,7 @@ async function skuPopupGo() {
     const res = await fetch("/extractor/admin/update-sku", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ updates: [{ id: parseInt(button.dataset.id, 10), sku: picked.dataset.sku }] }),
+      body: JSON.stringify({ updates: [{ id: parseInt(button.dataset.id, 10), sku: picked.dataset.sku, fill: true }] }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Unknown error");
@@ -306,8 +307,12 @@ async function skuPopupGo() {
       skuInput.dataset.original = picked.dataset.sku;
       skuInput.classList.remove("edited");
     }
-    const pn = row.querySelector(".cell-product_name");
-    if (pn) pn.textContent = picked.dataset.pname;
+    // 2026-12-21 (user: "automatically update that name and other details"): the row shows the product's details
+    const details = (data.items || {})[button.dataset.id] || { product_name: picked.dataset.pname };
+    for (const [field, value] of Object.entries(details)) {
+      const cell = row.querySelector(`.cell-${field}`);
+      if (cell) cell.textContent = value ?? "";
+    }
     showViewLink(button, picked.dataset.sku);
     closeSkuPopup();
   } catch (err) {
