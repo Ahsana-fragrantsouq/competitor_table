@@ -2072,16 +2072,23 @@ def ct_match_shop(shop_key, only_brands=None, least=True):
             return summary
 
         p = shop["prefix"]
-        # links confirmed with "OK" (kept) and links refused with "Not OK" (never suggested again)
-        cur.execute(f"SELECT fi_record_id, {p}_link, {p}_rejected, {p}_confirmed FROM competitor_table")
-        confirmed, rejected = {}, {}
-        for fid, link, rej, conf in cur.fetchall():
+        # links confirmed with "OK" (kept) and links refused with "Not OK" / "Remove link" (never linked or suggested again)
+        # PRODUCTION 2026-12-21 (user: "if you remove a wrong link, it stays empty until someone adds a link. a wrong link
+        # you already refused can't come back"; from the test copy, 2026-11-21): <shop>_rejected holds EVERY refused link,
+        # one per line. A product whose link was removed ("removed by ...") is not matched on this shop any more until
+        # a link is added by hand (Edit link / Add new link).
+        cur.execute(f"SELECT fi_record_id, {p}_link, {p}_rejected, {p}_confirmed, {p}_method FROM competitor_table")
+        confirmed, rejected, removed = {}, {}, {}
+        for fid, link, rej, conf, meth in cur.fetchall():
             if conf and link:
                 confirmed[fid] = link
+            elif (meth or "").startswith("removed by"):
+                removed[fid] = meth
             if rej:
-                rejected[fid] = rej
+                rejected[fid] = {u.strip() for u in rej.split("\n") if u.strip()}
         by_url = {e["url"]: e for e in entries}
-        log(f"[{tag}] {len(confirmed)} confirmed links kept, {len(rejected)} refused suggestions remembered")
+        log(f"[{tag}] {len(confirmed)} confirmed links kept, {len(removed)} removed links kept empty, "
+            f"{len(rejected)} products with refused links remembered")
 
         # our SIZE: from the product name ("... 100 ml EDP ..."), else Item Master's Size field (item_master.size)
         cur.execute("SELECT to_regclass('item_master') IS NOT NULL")
@@ -2152,12 +2159,19 @@ def ct_match_shop(shop_key, only_brands=None, least=True):
                         updates.append((fid, confirmed[fid], None, False, None, "confirmed", None, None))
                     summary["kept_confirmed"] = summary.get("kept_confirmed", 0) + 1
                     continue
+                if fid in removed:
+                    # "Remove link" was used on this shop -> stays empty until a link is added by hand
+                    updates.append((fid, None, None, False, None, removed[fid][:200], None, None))
+                    summary["kept_removed"] = summary.get("kept_removed", 0) + 1
+                    continue
                 e, method, score, guess = match_one(fields, brand, brand_entries, by_barcode,
                                                     trust_barcode=shop["trust_barcode"])
-                if e and e["url"] == rejected.get(fid):
-                    # an admin removed this exact link ("Edit link" -> Remove, link_edit.py) -> never put it back
-                    log(f"[{tag}-REFUSED] {pname} -> {e['title']} was removed by an admin -> no match")
-                    e, method, guess = None, "removed by admin", None
+                if e and e["url"] in rejected.get(fid, ()):
+                    # the team refused this exact link (Remove link / Not OK) -> never put it back.
+                    # The text must NOT start with "removed by": nobody removed a link here now, so another
+                    # (correct) product of this shop can still be matched in a later run.
+                    log(f"[{tag}-REFUSED] {pname} -> {e['title']} was refused before -> no match")
+                    e, method, guess = None, "refused link found again", None
                 if (e and NO_SIZE_ONLY_SUGGEST and not method.startswith("barcode")
                         and not (parse_size(fields[F_SIZE]) or parse_size(fields[F_PRODUCT]))):
                     # OUR product has NO size (name "Aventus Tester", Item Master Size empty) -> the matcher cannot
@@ -2173,7 +2187,7 @@ def ct_match_shop(shop_key, only_brands=None, least=True):
                 else:
                     summary["unmatched"] += 1
                     suggestion = guess["url"] if guess is not None and score >= 0.5 else None
-                    if suggestion and suggestion == rejected.get(fid):
+                    if suggestion and suggestion in rejected.get(fid, ()):
                         suggestion = None                 # team said "Not OK" to this link before
                     if suggestion:
                         summary["with_suggestion"] += 1
@@ -2990,8 +3004,13 @@ def ct_suggestion_route():
 
         if action == "notok":
             # remove the suggestion and remember it, so the next match run does not suggest it again
-            cur.execute(f"UPDATE competitor_table SET {shop}_suggestion = NULL, {shop}_rejected = %s, "
-                        f"updated_at = NOW() WHERE fi_record_id = %s", (url, fid))
+            # PRODUCTION 2026-12-21 (user: "if click not ok dont ever come back again"): ADDED to the refused links
+            # (one per line); before, it replaced them and an older refused link could come back
+            cur.execute(f"""UPDATE competitor_table SET {shop}_suggestion = NULL, {shop}_rejected = CASE
+                               WHEN COALESCE({shop}_rejected, '') = '' THEN %s
+                               WHEN %s = ANY(string_to_array({shop}_rejected, E'\\n')) THEN {shop}_rejected
+                               ELSE {shop}_rejected || E'\\n' || %s END,
+                            updated_at = NOW() WHERE fi_record_id = %s""", (url, url, url, fid))
             ch.done()                                # 2026-12-04 change history (from test, QA fix M6)
             conn.commit()
             log(f"[SUGGEST] NOT OK: {fid} {label} {url}")
