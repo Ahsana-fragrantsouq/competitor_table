@@ -368,7 +368,8 @@ $('updateSkusBtn').addEventListener('click', async () => {
 /* 2026-12-11 (user: "when click generate sku opens a popup ... show the list of products matching that item and
    radio button for each product. if click any product apply that product's sku, if there is no matching, no click
    then create new product, sku etc" - "add to phone too"): Generate SKU opens a sheet with the matching products
-   of ours (GET /admin/sku-candidates). Picked product -> its SKU is put on the item (POST /admin/update-sku).
+   of ours (GET /admin/sku-candidates). Picked product -> its SKU is put on the item (POST /admin/update-sku),
+   and the item gets the product's brand, name, size, concentration and gender (2026-12-21).
    Nothing picked ("None of these") -> a new product + SKU in Item Master (POST /admin/create-in-airtable).
    2026-12-17 (user: "dont occur this same error sku matching again"): when we have similar products, nothing is
    ticked beforehand: the person must pick the product or "None of these". The server also refuses a new product
@@ -452,13 +453,14 @@ $('skuSheetGo').addEventListener('click', async () => {
   try {
     const res = await fetch('/extractor/admin/update-sku', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ updates: [{ id: row.id, sku: p.dataset.sku }] }),
+      body: JSON.stringify({ updates: [{ id: row.id, sku: p.dataset.sku, fill: true }] }),
     });
     if (res.status === 401) return toLogin();
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `status ${res.status}`);
     row.sku = row.im_sku = p.dataset.sku;            // one of our Item Master products -> View link
     row.product_name = p.dataset.pname;
+    Object.assign(row, (data.items || {})[row.id]);  // 2026-12-21: brand, name, size ... of the picked product
     delete skuEdits[row.id];
     closeSheet();
     setMsg(`SKU ${row.sku} put on the item.`, 'ok');
