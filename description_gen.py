@@ -134,6 +134,18 @@ def gift_list(raw):
     return [p.strip() for p in parts if p.strip()]
 
 
+def ai_error_text(err):
+    """The API's ai_error (long, technical) -> one short sentence for the card."""
+    low = err.lower()
+    if "no credits" in low or "insufficient_quota" in low or "exceeded your current quota" in low:
+        return "the OpenAI account has no credits left - add credits at platform.openai.com (Billing), then try again"
+    if "ratelimiterror" in low:
+        return "OpenAI is busy - wait a minute and try again"
+    if "authenticationerror" in low:
+        return "OpenAI refused the API key - check the key in the combined-codes service on Render"
+    return f"the AI could not write it ({err[:150]})"
+
+
 def call_api(payload):
     """POST to the description API -> description text. Raises RuntimeError with a short reason."""
     try:
@@ -145,9 +157,17 @@ def call_api(payload):
     if not r.ok:
         raise RuntimeError(f"description API error {r.status_code}: {r.text[:150]}")
     try:
-        desc = (r.json().get("description") or "").strip()
+        data = r.json()
     except ValueError:
         raise RuntimeError("description API sent something that is not JSON")
+    # 2026-12-21 (user: "product description is still showing as very simple"): when OpenAI fails, the API answers
+    # "success" with a short fixed text and the real reason in metadata.ai_error. That text is NOT saved any more:
+    # the card shows the reason and the old description stays.
+    ai_error = str((data.get("metadata") or {}).get("ai_error") or "").strip()
+    if ai_error:
+        log(f"[DESC] AI failed, fixed text not saved: {ai_error[:300]}")
+        raise RuntimeError(ai_error_text(ai_error))
+    desc = (data.get("description") or "").strip()
     if not desc:
         raise RuntimeError("description API returned no description")
     return desc
