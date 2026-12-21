@@ -14,7 +14,8 @@ used twice. Copying from Airtable again never changes an order or a customer mad
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
 
-Who: permission crm.edit (Settings -> Role management).
+Who: permission crm.create = Create new order / customer, crm.delete = Remove (Settings -> Role management;
+2026-12-19, user: "seperate options for create ,edit ,delete", was crm.edit for all).
 
 Where things are:
   SECTION 1  small helpers  -> text, money, errors, save()
@@ -92,9 +93,9 @@ def channel_of(code):
     return code
 
 
-def save(work):
-    """Runs work(cur, body) and saves. Everything is saved together, or nothing."""
-    if not can("crm.edit"):
+def save(work, perm):
+    """Runs work(cur, body) and saves. Everything is saved together, or nothing. perm = the permission needed."""
+    if not can(perm):
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -270,7 +271,7 @@ def add_customer(cur, b):
 
 @crm_new_bp.post("/customers/new")
 def customer_save():
-    return save(add_customer)
+    return save(add_customer, "crm.create")
 
 
 def remove_customer(cur, b):
@@ -300,7 +301,7 @@ def remove_customer(cur, b):
 
 @crm_new_bp.post("/customers/remove")
 def customer_remove():
-    return save(remove_customer)
+    return save(remove_customer, "crm.delete")
 
 
 # ============================================================ SECTION 3: new order
@@ -539,7 +540,7 @@ def add_order(cur, b):
 
 @crm_new_bp.post("/orders/new")
 def order_save():
-    return save(add_order)
+    return save(add_order, "crm.create")
 
 
 def remove_order(cur, b):
@@ -569,7 +570,7 @@ def remove_order(cur, b):
 
 @crm_new_bp.post("/orders/remove")
 def order_remove():
-    return save(remove_order)
+    return save(remove_order, "crm.delete")
 
 
 def init(connect):

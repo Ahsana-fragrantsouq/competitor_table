@@ -289,7 +289,7 @@ def suggest_prefix(conn, name):
 @brand_sku_bp.get("/brand-sku/suggest-prefix")
 def brand_sku_suggest_prefix():
     """Item Master -> Brands -> Create new: ?brand=Afnan -> {"prefix": "AFN"} (a prefix that is not used yet)."""
-    if not can("items.edit"):                        # role management: same permission as "Create new" brand
+    if not can("items.create"):                      # role management: same permission as "Create new" brand
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     name = request.args.get("brand", "")
     conn = _hooks["connect"]()
@@ -306,7 +306,7 @@ def brand_sku_suggest_prefix():
 @brand_sku_bp.post("/brand-sku/create")
 def brand_sku_create():
     """Item Master -> Brands -> Create new (admins). Body: {brand, sku_prefix}."""
-    if not can("items.edit"):
+    if not can("items.create"):                    # 2026-12-19, user: "seperate options for create ,edit ,delete"
         log(f"[BRAND-SKU] Create refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}

@@ -98,7 +98,8 @@ WEB_CSS = """ /* Create in website button (admins only, shopify_create.py) */
 
 # r = product row; goes under the "Create product description" button. OFF while there is no description.
 # HIDDEN when the product is already on our website (it has a "View on fragrantsouq.com" link = competitor_table.our_link)
-WEB_HTML = """{% if can('items.edit') and not r.our_link %}
+# 2026-12-19, user: "seperate options for create ,edit ,delete": Create in website = permission items.create
+WEB_HTML = """{% if can('items.create') and not r.our_link %}
       <button type="button" class="desc-btn web-btn" id="webbtn-{{ r.fi_record_id }}"
               {% if not r.has_desc %}disabled title="Create the product description first"{% endif %}
               onclick="createWeb('{{ r.fi_record_id }}', this)">Create in website</button>
@@ -390,7 +391,7 @@ def our_link(fid):
 def create_in_website():
     """Button 'Create in website': item_master -> Shopify (same steps as the API) -> item_master.shopify_id.
     No Airtable. Every step is saved in the Run history (run_history.py, page /item-master/history)."""
-    if not can("items.edit"):
+    if not can("items.create"):
         log(f"[WEB-CREATE] Refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}

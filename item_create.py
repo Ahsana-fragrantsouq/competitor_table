@@ -324,11 +324,11 @@ def _page(v=None, errors=None, status=200):
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         counts = competitors_page.tab_counts(cur)
         plain = conn.cursor()
-        opts = choices(plain) if can("items.edit") else {}
+        opts = choices(plain) if can("items.create") else {}         # 2026-12-19, user: "seperate options for create ,edit ,delete"
     finally:
         conn.close()
     return render_template_string(NEW_HTML, nav_html=competitors_page.render_nav("item", "im-new", counts),
-                                  nav_css=competitors_page.NAV_CSS, admin=can("items.edit"), v=v or {}, errors=errors or [],
+                                  nav_css=competitors_page.NAV_CSS, admin=can("items.create"), v=v or {}, errors=errors or [],
                                   brands=opts.get("brand", []), choices=opts, selects=SELECT_COLS), status
 
 
@@ -338,7 +338,7 @@ def new_item():
     if request.method == "GET":
         log(f"[NEW-ITEM] Form opened by {g.get('user')}")
         return _page()
-    if not can("items.edit"):
+    if not can("items.create"):
         log(f"[NEW-ITEM] Refused: {g.get('user')} is not an admin")
         return _page(errors=["Your role does not allow creating new items"], status=403)
     conn = _conn()

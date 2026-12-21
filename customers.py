@@ -157,16 +157,17 @@ LIST_HTML = TOP_HTML + """
 </form>
 <div class="info inforow"><span><b>{{ '{:,}'.format(total) }}</b> customer{{ '' if total == 1 else 's' }}, latest order first.
   {% if q or channel or tag %}<a href="/customers">Show all</a>{% endif %}</span>
-  {% if can('crm.edit') %}<a class="pbtn" href="/customers/new">+ Create new customer</a>{% endif %}</div>
+  {# 2026-12-19, user: "seperate options for create ,edit ,delete": Create = crm.create, Remove = crm.delete #}
+  {% if can('crm.create') %}<a class="pbtn" href="/customers/new">+ Create new customer</a>{% endif %}</div>
 {% for c in rows %}
 <div class="card">
   <div class="titlerow"><div class="title">{{ c.name or '(no name)' }}</div>
     <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}No orders{% endif %}</div></div>
   {{ facts(c) }}
-  {% if c.orders or (c.has_chat and has_page('whatsapp')) or can('crm.edit') %}<div class="links">
+  {% if c.orders or (c.has_chat and has_page('whatsapp')) or can('crm.delete') %}<div class="links">
     {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
     <span class="right">{% if c.has_chat and has_page('whatsapp') %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}
-    {% if can('crm.edit') %}<button type="button" class="remove" data-id="{{ c.id }}" data-name="{{ c.name or '(no name)' }}"
+    {% if can('crm.delete') %}<button type="button" class="remove" data-id="{{ c.id }}" data-name="{{ c.name or '(no name)' }}"
       data-orders="{{ c.orders }}" data-chat="{{ 1 if c.has_chat else '' }}">Remove</button>{% endif %}</span></div>{% endif %}
 </div>
 {% else %}<div class="empty">No customers found.</div>
