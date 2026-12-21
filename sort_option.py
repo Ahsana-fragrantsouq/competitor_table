@@ -113,7 +113,17 @@ SORT_HTML = """<span class="sortwrap">
 SORT_JS = """  // ---- Sort box like Airtable (sort_option.py): every change re-sorts at once ----
   function sortToggle(btn) {
     var box = document.getElementById("sortbox"); box.hidden = !box.hidden;
+    sortPlace();
   }
+  // PRODUCTION 2026-12-21 (user: "fix this", Item Master: the box went out of the screen on the right): the box opens
+  // under the button and moves left just enough to stay on the screen
+  function sortPlace() {
+    var box = document.getElementById("sortbox"); if (!box || box.hidden) return;
+    box.style.left = "0px";
+    var r = box.getBoundingClientRect(), over = r.right - (document.documentElement.clientWidth - 12);
+    if (over > 0) box.style.left = -Math.min(over, Math.max(0, r.left - 8)) + "px";
+  }
+  window.addEventListener("resize", sortPlace);
   function sortApply(form) {
     // rows without a field are not sent
     form.querySelectorAll(".sortrow").forEach(function (r) {
