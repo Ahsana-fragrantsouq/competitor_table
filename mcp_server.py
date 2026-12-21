@@ -33,6 +33,8 @@ again at every question) and changes are done and recorded under THEIR name. The
 Where the text above says 'admin', read 'the person who signed in'.
 CHATGPT (2026-12-17, user: "why this error coming while connecting in chatgpt"): the sign-in only accepted Claude's own
 return addresses; ChatGPT's are now allowed too (_app_of). Same address, same login form, same roles.
+MORE TOOLS (2026-12-21, user: "connect photoextractor ,crm everything in competitor system"): CRM, Photo extractor, Item
+Master and the histories are in mcp_tools.py. Only for people who signed in, never through the key address.
 Safety (reading): every question runs in a READ-ONLY database session (the database itself refuses any change), results are
 capped (MAX_ROWS), the token is compared in constant time and never written to our log (log tag [MCP]).
 Transport: MCP "Streamable HTTP", plain JSON answers (no SSE stream): POST JSON-RPC -> initialize, tools/list,
@@ -59,7 +61,8 @@ import threading
 import time
 from datetime import date, datetime
 from decimal import Decimal
-from urllib.parse import urlencode
+from html import unescape
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import psycopg2.extras
 from flask import Blueprint, request, jsonify, Response, current_app, g, redirect, render_template_string, session
@@ -83,9 +86,10 @@ INSTRUCTIONS = ("Read-only access to Fragrant Souq's competitor price tracker (p
                 "Our products: search_products / get_product (our UAE price, least competitor price, suggested "
                 "price, LOP/MOP, stock, competitor prices per shop). price_gaps = where we are more expensive or "
                 "cheapest. list_shops / search_shop = competitor and brand-store product lists. list_bundles, "
-                "run_status." + (" CHANGE tools (update_price, set_stock, set_lop_mop, set_skip_auto, "
+                "run_status. When offered: CRM (list_orders, list_customers, get_customer, whatsapp_messages), Photo "
+                "extractor (extractor_...), change_history, price_history, stock_differences." + (" CHANGE tools (update_price, set_stock, set_lop_mop, set_skip_auto, "
                 "answer_suggestion, set_link, remove_link, add_new_link, create_bundle, update_bundle, delete_bundle, "
-                "edit_item) do exactly what the website buttons do - prices / stock change in the LIVE Shopify store. "
+                "edit_item, and every create_, remove_, delete_, set_ and extractor_ save / SKU tool) do exactly what the website buttons do - prices / stock change in the LIVE Shopify store. "
                 "Always show the person what will change and get their OK first." if MCP_WRITE else
                 " Nothing can be changed through this connector."))
 ADMIN_ROLES = ("admin", "main_admin")             # roles user MCP_USER (key address) may have; main_admin = Super admin
@@ -384,8 +388,8 @@ def _fi_of(a):
     return rows[0]["fi_record_id"], rows[0]["product_name"]
 
 
-def _call(path, body, what):
-    """POST the website's own route AS the signed-in person (key address: MCP_USER), with the same checks / Shopify /
+def _call(path, body, what, how="json"):
+    """how: json / form = POST, get = read (body = the ?a=b part). POST the website's own route AS the signed-in person (key address: MCP_USER), with the same checks / Shopify /
     logs as the button -> answer dict."""
     import auth                                             # 2026-11-23 live: 'session expired' = user not accepted
     me = g.get("mcp_user")                                  # 2026-12-16: the person who signed in (None = key address)
@@ -402,11 +406,23 @@ def _call(path, body, what):
     with client.session_transaction() as sess:              # logged in as that user
         sess["user"] = who
         sess.permanent = False
-    r = client.post(path, json=body)
+    r = (client.get(path, query_string=body) if how == "get" else client.post(path, data=body) if how == "form"
+         else client.post(path, json=body))
     try:
         data = r.get_json(silent=True)
     except Exception:
         data = None
+    if how == "form" and data is None:                      # 2026-12-21: a form answers with a page, not with JSON
+        msg = parse_qs(urlparse(r.headers.get("Location") or "").query).get("msg")
+        wrong = re.search(r'class="err">Not saved:<ul>(.*?)</ul>', r.get_data(as_text=True), re.S)
+        if r.status_code == 302 and msg:
+            data = {"ok": True, "message": msg[0]}
+        elif wrong:
+            data = {"ok": False, "error": "; ".join(unescape(x) for x in re.findall(r"<li>(.*?)</li>", wrong.group(1), re.S))}
+    if isinstance(data, dict):                              # 2026-12-21: photo extractor routes answer without "ok"
+        data.setdefault("ok", r.status_code < 400)
+        if data.get("confirm") and not data["ok"]:          # the website asks a question first (crm_new.AskFirst)
+            data["error"] = f"{data['confirm']} Nothing is saved yet: ask the person, then call again with confirmed = true."
     if data is None:                                        # login page / HTML error
         data = {"ok": False, "error": f"HTTP {r.status_code}" + (f" - website user '{who}' missing, disabled "
                 "or not allowed (Settings -> User management)" if r.status_code in (302, 401, 403) else "")}
@@ -545,6 +561,9 @@ WRITE_TOOLS = {
                   _schema({**PRODUCT, "fields": {"type": "object", "description": "column -> new value"},
                            "update_shopify": {"type": "boolean"}}, ["fields"]), w_edit_item),
 }
+import mcp_tools                                            # 2026-12-21: CRM, Photo extractor ... (needs the helpers above)
+TOOLS.update(mcp_tools.READ)
+WRITE_TOOLS.update(mcp_tools.CHANGE)
 if MCP_WRITE:
     TOOLS.update(WRITE_TOOLS)
 
@@ -559,12 +578,16 @@ TOOL_PERMISSION = {
     **{n: "pricing.update" for n in ("update_price", "set_lop_mop", "set_skip_auto")},
     **{n: "competitor.match" for n in ("answer_suggestion", "set_link", "remove_link", "add_new_link")},
     **{n: "items.edit" for n in ("set_stock", "edit_item")},
+    **mcp_tools.PERMISSION,
 }
 
 
 def _tool_allowed(name):
-    """Key address: every tool, as before. Signed in: only what the person's role allows right now."""
-    return not g.get("mcp_user") or TOOL_PERMISSION.get(name) in (g.get("mcp_perms") or ())
+    """Key address: the first 19 tools, as before (not the ones of mcp_tools.py: they show customers' details). Signed in:
+    only what the person's role allows right now."""
+    if not g.get("mcp_user"):
+        return name not in mcp_tools.PERMISSION
+    return TOOL_PERMISSION.get(name) in (g.get("mcp_perms") or ())
 
 
 # ============================================================ SECTION 4: JSON-RPC over HTTP (Streamable HTTP, JSON only)
@@ -617,15 +640,19 @@ def _handle(msg):
         if name not in TOOLS:
             return _error(mid, -32602, f"Unknown tool: {name}")
         if not _tool_allowed(name):
-            log(f"[MCP] {name} refused: {g.mcp_user} has no '{TOOL_PERMISSION.get(name)}'")
-            return _result(mid, {"content": [{"type": "text", "text": f"The role of '{g.mcp_user}' does not allow this."}],
+            me = g.get("mcp_user")
+            log(f"[MCP] {name} refused: {me or 'key address'} has no '{TOOL_PERMISSION.get(name)}'")
+            return _result(mid, {"content": [{"type": "text", "text": f"The role of '{me}' does not allow this." if me else
+                                              "This tool needs a sign-in with your own username (address without the key)."}],
                                  "isError": True})
         try:
             out = TOOLS[name][2](args)
             err = isinstance(out, dict) and (("error" in out and len(out) == 1) or out.get("ok") is False)
-            log(f"[MCP] {name} {json.dumps(args)[:150]} -> {'ERROR ' + out['error'] if err else 'ok'}")
+            private = name in mcp_tools.PERMISSION      # customers' details never go to the log: only the names of the boxes
+            log(f"[MCP] {name} {sorted(args) if private else json.dumps(args)[:150]} -> "
+                + ("ok" if not err else "ERROR" if private else f"ERROR {out.get('error')}"))
         except Exception as ex:                       # tool failure = MCP tool error (not a protocol error)
-            log(f"[MCP] {name} FAILED: {ex}")
+            log(f"[MCP] {name} FAILED: {type(ex).__name__ if name in mcp_tools.PERMISSION else ex}")
             out, err = {"error": f"{type(ex).__name__}: {str(ex).splitlines()[0][:200]}"}, True
         return _result(mid, {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, default=str)}],
                              "isError": bool(err)})
