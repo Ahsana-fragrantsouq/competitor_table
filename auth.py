@@ -120,7 +120,9 @@ LOCK_MINUTES = 15                                 # ... -> username locked for t
 # Links that may be opened with ?secret=... (or header X-Run-Secret) WITHOUT logging in:
 #   /samawa/run, /ounass/status, /vperfumes/test, /essenzi/load ...  and  /competitor/match-xx, load-fi,
 #   load-our-links, update-least. Everything else (pages, Update price, Settings ...) needs a login.
-RUN_PATH = re.compile(r"^/([a-z-]+/(run|status|test|load)"
+#   /whatsapp/incoming (production 2026-12-22, same as the test site): the WhatsApp bot saves a chat summary here
+#   (whatsapp.py SECTION 3, header X-Run-Secret = RUN_SECRET; a login alone is not enough).
+RUN_PATH = re.compile(r"^/([a-z-]+/(run|status|test|load)|whatsapp/incoming"
                       r"|competitor/(load-fi|load-our-links|update-least|match-[a-z]+))$")
 
 
