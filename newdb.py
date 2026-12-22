@@ -3048,6 +3048,13 @@ def copy_orders(cur, report, data, save):
     cur.execute("""SELECT channel_code, external_order_id, airtable_id FROM sales.orders
                    WHERE external_order_id IS NOT NULL""")
     ext_owner = {(c, e): a for c, e, a in cur.fetchall()}
+    # TEST SITE (2026-12-22, user: "like this i want to directly connect customers (i think shopify and competitor
+    # system)"): website orders now also come straight from Shopify (shopify_in.py, no Airtable id). The Airtable order
+    # with the same Shopify order id is the same order -> it is JOINED (gets the Airtable id) instead of "kept without it"
+    cur.execute("""SELECT channel_code, external_order_id, id FROM sales.orders
+                   WHERE airtable_id IS NULL AND external_order_id IS NOT NULL AND raw ? 'shopify'""")
+    from_shopify = {(c, e): i for c, e, i in cur.fetchall()}
+    joins = []
     unknown_channel, unknown_pay, unknown_ship, skipped, dup_ext = {}, {}, {}, [], []
     no_date = 0
     guessed, ebay_no_lines = [], []
@@ -3072,6 +3079,9 @@ def copy_orders(cur, report, data, save):
             skipped.append(f"{label}: sales channel '{text(first(f.get('Sales Channel'))) or 'empty'}' unknown")
             continue
         ext = text(f.get("Order ID"))
+        if ext and (ch, ext) in from_shopify:                     # same order as one that came from Shopify
+            joins.append((from_shopify.pop((ch, ext)), rid))
+            ext_owner[(ch, ext)] = rid
         if ext and ext_owner.get((ch, ext), rid) != rid:
             dup_ext.append(f"{label}: same {ch} order id as Airtable order {ext_owner[(ch, ext)]} - kept without it")
             ext = None
@@ -3112,20 +3122,30 @@ def copy_orders(cur, report, data, save):
                      psycopg2.extras.Json({"order": {k: v for k, v in f.items() if k != "Order Packing Slip"},
                                            "lines": [lf for _, lf in my_lines]},
                                           dumps=lambda o: json.dumps(o, default=str))))
+    if joins:
+        psycopg2.extras.execute_values(cur, """UPDATE sales.orders o SET airtable_id = v.rid FROM (VALUES %s) v(oid, rid)
+                                               WHERE o.id = v.oid AND o.airtable_id IS NULL""", joins)
+    # 2026-12-22: an order Shopify sent (raw 'shopify') keeps Shopify's amounts, statuses, customer and products; Airtable
+    # gives its Order # and fills only what Shopify does not have (payment mode, courier, tracking, ship by)
+    mine = "(sales.orders.raw ? 'shopify')"
+
+    def keep(col):
+        return f"{col} = CASE WHEN {mine} THEN sales.orders.{col} ELSE EXCLUDED.{col} END"
+
+    def fill(col):
+        return f"{col} = CASE WHEN {mine} THEN COALESCE(sales.orders.{col}, EXCLUDED.{col}) ELSE EXCLUDED.{col} END"
     got = psycopg2.extras.execute_values(cur, """
         INSERT INTO sales.orders (channel_code, external_order_id, order_number, shopify_order_no, customer_id,
                                   order_date, subtotal, shipping_charged, tax, total, payment_status, payment_mode,
                                   fulfillment_status, ship_by, courier, tracking_number, airtable_id, raw)
         VALUES %s
-        ON CONFLICT (airtable_id) DO UPDATE SET
-          channel_code = EXCLUDED.channel_code, external_order_id = EXCLUDED.external_order_id,
-          order_number = EXCLUDED.order_number, shopify_order_no = EXCLUDED.shopify_order_no,
-          customer_id = EXCLUDED.customer_id, order_date = EXCLUDED.order_date, subtotal = EXCLUDED.subtotal,
-          shipping_charged = EXCLUDED.shipping_charged, tax = EXCLUDED.tax, total = EXCLUDED.total,
-          payment_status = EXCLUDED.payment_status, payment_mode = EXCLUDED.payment_mode,
-          fulfillment_status = EXCLUDED.fulfillment_status, ship_by = EXCLUDED.ship_by,
-          courier = EXCLUDED.courier, tracking_number = EXCLUDED.tracking_number,
-          raw = EXCLUDED.raw
+        ON CONFLICT (airtable_id) DO UPDATE SET """ + ", ".join(
+            [keep(c) for c in ("channel_code", "external_order_id", "order_date", "subtotal", "shipping_charged", "tax",
+                               "total", "payment_status", "fulfillment_status")]
+            + [fill(c) for c in ("shopify_order_no", "customer_id", "payment_mode", "ship_by", "courier",
+                                 "tracking_number")]
+            + ["order_number = EXCLUDED.order_number",
+               f"raw = CASE WHEN {mine} THEN sales.orders.raw || EXCLUDED.raw ELSE EXCLUDED.raw END"]) + """
         RETURNING airtable_id, id""", orow,
         template="(%s, %s, %s, %s, %s, %s::timestamptz, %s, %s, %s, %s, %s, %s, %s, %s::date, %s, %s, %s, %s)",
         fetch=True) if orow else []
@@ -3136,7 +3156,10 @@ def copy_orders(cur, report, data, save):
     cur.execute("SELECT id, product_name FROM core.products")
     prod_name = dict(cur.fetchall())
     ids = list(order_id.values())
-    cur.execute("DELETE FROM sales.order_lines WHERE order_id = ANY(%s)", (ids,))
+    # 2026-12-22: the products of an order Shopify sent stay as Shopify sent them (shopify_in.py)
+    cur.execute("SELECT id FROM sales.orders WHERE id = ANY(%s) AND raw ? 'shopify'", (ids,))
+    shopify_lines = {i for i, in cur.fetchall()}
+    cur.execute("DELETE FROM sales.order_lines WHERE order_id = ANY(%s)", ([i for i in ids if i not in shopify_lines],))
     cur.execute("DELETE FROM sales.order_charges WHERE order_id = ANY(%s) AND note = %s", (ids, CHARGE_NOTE))
     lrow, crow2, no_product, qty_fixed, lines_of_skipped = [], [], 0, 0, 0
     for o_rid, my_lines in lines_of.items():
@@ -3163,8 +3186,9 @@ def copy_orders(cur, report, data, save):
             title = (text(first(f.get("Product Name (from Product)"))) or prod_name.get(p)
                      or text(f.get("Amazon Product Name")) or text(f.get("Trendyol Product Name"))
                      or text(code_name) or "(no product linked in Airtable)")
-            lrow.append((oid, p, text(first(f.get("SKU (from Product)"))), title, q, rate,
-                         amount(f.get("Tax Amount")) or 0, sub if sub is not None else round(rate * q, 2)))
+            if oid not in shopify_lines:                          # products came from Shopify; the charges still do
+                lrow.append((oid, p, text(first(f.get("SKU (from Product)"))), title, q, rate,
+                             amount(f.get("Tax Amount")) or 0, sub if sub is not None else round(rate * q, 2)))
             for field, typ in CHARGE_FIELDS:
                 charges[typ] = charges.get(typ, 0) + (amount(f.get(field)) or 0)
         crow2.extend((oid, typ, round(v, 2), CHARGE_NOTE) for typ, v in charges.items() if v > 0)
@@ -3208,6 +3232,7 @@ def copy_orders(cur, report, data, save):
                 "unknown_payment_status_saved_as_pending": unknown_pay,
                 "unknown_shipping_status_saved_as_unfulfilled": unknown_ship,
                 "payment_references_saved": len(prow),
+                "joined_with_an_order_from_shopify": len(joins),
                 "airtable_fields_not_copied": unused_fields(orders, [
                     "Order #", "Order ID", "Shopify order id", "Customer", "Order Date", "Sales Channel",
                     "Payment Status", "Shipping Status", "Ship By", "Total Order Amount", "Order Line items"] + ORDER_PAY_MODE + ORDER_COURIER + ORDER_TRACKING + ORDER_PAY_REF)})

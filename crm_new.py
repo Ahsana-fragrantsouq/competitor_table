@@ -464,6 +464,18 @@ def customer_totals(cur, cid):
                                   AND fulfillment_status <> 'cancelled') s WHERE c.id = %s""", (cid, cid))
 
 
+def next_order_number(cur):
+    """Next N-... number. Also used by the orders that come straight from Shopify (shopify_in.py, 2026-12-22)."""
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext('crm-new-order-number'))")      # one at a time = no number twice
+    cur.execute("""SELECT COALESCE(max(substr(no, 3)::int), 0) + 1 AS n
+                     FROM (SELECT order_number AS no FROM sales.orders
+                           UNION ALL SELECT old_values->>'order_number' FROM ops.audit_log      -- number of a removed order
+                                      WHERE table_name = 'sales.orders' AND action = 'delete') x
+                    WHERE no ~ '^N-[0-9]{1,8}$'""")
+    r = cur.fetchone()
+    return f"N-{r['n'] if isinstance(r, dict) else r[0]}"
+
+
 def add_order(cur, b):
     channel = txt(b, "channel")
     if channel not in dict(CHANNELS):
@@ -508,13 +520,7 @@ def add_order(cur, b):
     subtotal = sum(x[6] for x in lines)
     if subtotal + ship_charge >= 10 ** 9:
         raise Wrong("The order total is too high.")
-    cur.execute("SELECT pg_advisory_xact_lock(hashtext('crm-new-order-number'))")      # one at a time = no number twice
-    cur.execute("""SELECT COALESCE(max(substr(no, 3)::int), 0) + 1 AS n
-                     FROM (SELECT order_number AS no FROM sales.orders
-                           UNION ALL SELECT old_values->>'order_number' FROM ops.audit_log      -- number of a removed order
-                                      WHERE table_name = 'sales.orders' AND action = 'delete') x
-                    WHERE no ~ '^N-[0-9]{1,8}$'""")
-    number = f"N-{cur.fetchone()['n']}"
+    number = next_order_number(cur)
     row = {"order_number": number, "channel_code": channel, "external_order_id": ext, "shopify_order_no": txt(b, "shopify_no", 50),
            "customer_id": cid, "order_date": f"{ordered} 00:00:00+04", "ship_by": ship_by, "subtotal": subtotal,
            "shipping_charged": ship_charge, "total": subtotal + ship_charge, "payment_status": pay, "fulfillment_status": shipping}

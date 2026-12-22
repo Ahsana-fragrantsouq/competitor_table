@@ -342,8 +342,13 @@ import crm_new                                       # CRM -> Create new order /
 app.register_blueprint(crm_new.crm_new_bp)
 import whatsapp                                      # CRM -> WhatsApp messages page /whatsapp (whatsapp.py, production 2026-12-18)
 app.register_blueprint(whatsapp.whatsapp_bp)
+# PRODUCTION (2026-12-22, user: "connect orders and customers in production that we already done and tested in test"):
+# the live store's order / customer webhooks save straight into the new tables (shopify_in.py), read only on Shopify
+import shopify_in
+app.register_blueprint(shopify_in.shopify_in_bp)
 import auth as _auth_module
 _auth_module.OPEN_PATHS.update(extractor.OPEN_PATHS)   # 'Install app' files: the phone fetches them without the login cookie
+_auth_module.OPEN_PATHS.add("/shopify-in/webhook")     # Shopify cannot log in: its own signature is checked (shopify_in.py)
 if price_check_bp is not None:
     app.register_blueprint(price_check_bp)
     print("[PC] Daily price check routes registered: /price-check/run, /price-check/status", flush=True)
@@ -4127,6 +4132,7 @@ orders.init(connect=pg_conn)                                   # CRM -> Orders p
 customers.init(connect=pg_conn)                                # CRM -> Customers page (customers.py)
 crm_new.init(connect=pg_conn)                                  # CRM -> Create new order / customer (crm_new.py)
 whatsapp.init(connect=pg_conn)                                 # CRM -> WhatsApp messages page (whatsapp.py)
+shopify_in.init(connect=pg_conn)                               # Website orders / customers straight from Shopify (shopify_in.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
                    load_our_links=ct_load_our_links,
