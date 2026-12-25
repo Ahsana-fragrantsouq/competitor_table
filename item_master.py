@@ -54,6 +54,7 @@ import time
 import math
 import threading
 from datetime import datetime
+from urllib.parse import urlencode
 
 import psycopg2.extras
 from psycopg2.extras import execute_values
@@ -146,6 +147,23 @@ LABELS = {"sku": "SKU", "brand": "Brand", "product_type": "Product type", "perfu
           "asia_comparison_price": "Asia comparison", "kuwait_comparison_price": "Kuwait comparison",
           "america_comparison_price": "America comparison", "qatar_comparison_price": "Qatar comparison"}
 SEARCH_COLS = ["sku", "brand", "perfume_name", "product_name", "barcode", "fi_record_id"]
+
+# FILTER like the Competitor table (2026-12-25, user: "in item master use same filter section as competitor table"):
+# same Filter button / panel / fields / Quick links (competitors_page FILTER_FIELDS), only the columns are named for
+# this page: im. = item_master, ct. = competitor_table (same product = same fi_record_id; price status, competitor
+# shops, least / suggested price and fragrantsouq.com come from the Competitor table).
+def _ct(sql):
+    """Competitor table price SQL -> with 'ct.' before its columns (item_master has a uae_price too)."""
+    return re.sub(r"\b(suggested_price|uae_price|least_priced_website|our_link)\b", r"ct.\1", sql)
+
+
+IM_FILTER_FIELDS = {k: dict(v) for k, v in competitors_page.FILTER_FIELDS.items()}
+IM_FILTER_FIELDS["price"]["sql"] = {k: _ct(c) for k, (_, c) in competitors_page.PRICE_FILTERS.items()}
+IM_FILTER_FIELDS["website"]["sql"] = {k: _ct(c) for k, c in IM_FILTER_FIELDS["website"]["sql"].items()}
+for _k, _col in {"brand": "im.brand", "name": "im.product_name", "sku": "im.sku",
+                 "uae_price": "COALESCE(ct.uae_price, im.uae_price)",      # = the UAE price shown on the card
+                 "least": "ct.least_price", "suggested": "ct.suggested_price", "site": "ct.least_priced_website"}.items():
+    IM_FILTER_FIELDS[_k]["col"] = _col
 
 PER_PAGE = 50
 SETTING_KEY = "item_master"                 # app_settings row with the last load summary
@@ -474,8 +492,12 @@ IM_HTML = """<!doctype html><html><head><title>Item Master - Competitors</title>
  .bar{display:flex;gap:8px;margin:14px 0 6px;flex-wrap:wrap}
  .bar input{flex:1;min-width:0;background:var(--card);color:var(--text);border:1px solid var(--line);
             border-radius:12px;padding:13px 14px;font-size:16px}
- .bar button{background:#f2d675;color:#1c1b19;border:0;border-radius:12px;padding:0 18px;
+ /* only the Go button is gold (the Filter panel has its own buttons) */
+ .bar > button[type=submit]{background:#f2d675;color:#1c1b19;border:0;border-radius:12px;padding:0 18px;
             font-size:16px;font-weight:600;cursor:pointer;min-height:48px}
+ .bar select{max-width:100%}
+ /* Filter button + panel: same as the Competitor table (competitors_page.FILTER_CSS) */
+@@FILTER_CSS@@
  .info{color:var(--muted);font-size:14px;margin:6px 2px 14px;display:flex;justify-content:space-between;
        align-items:center;gap:12px;flex-wrap:wrap}
  .info b{color:var(--text)} .warn{color:#e0a36c} .err{color:#e0806c} .ok{color:#8cc58c}
@@ -534,12 +556,20 @@ IM_HTML = """<!doctype html><html><head><title>Item Master - Competitors</title>
 <form class="bar" method="get" action="/item-master">
   <input name="q" value="{{ q }}" placeholder="Filter by SKU, brand, perfume name, product name, barcode">
   {# Sort by: sort_option.py SORT_HTML #}
+  {# Filter: same button + panel as the Competitor table (competitors_page.FILTER_PANEL / FILTER_JS) #}
+  <button type="button" class="fbtn {% if conds %}on{% endif %}" onclick="toggleFilter()">
+    &#9776; {% if conds %}{{ filt_labels }}{% else %}Filter{% endif %}
+  </button>
   @@SORT_HTML@@
   <button type="submit">Go</button>
+  {% if q or conds or sorts %}<a class="clear" href="/item-master">Clear</a>{% endif %}
+@@FILTER_PANEL@@
+  <datalist id="brandlist">{% for b in brands %}<option value="{{ b }}">{% endfor %}</datalist>
+  <datalist id="complist">{% for c in competitors %}<option value="{{ c }}">{% endfor %}</datalist>
 </form>
 
 <div class="info">
-  <span><b>{{ total }}</b> products{% if q %} matching "{{ q }}"{% endif %}.
+  <span><b>{{ total }}</b> products{% if q %} matching "{{ q }}"{% endif %}{% if conds %} that match this filter{% endif %}.
     {% if last.finished %}Last loaded from Airtable {{ last.finished|replace('T', ' ')|replace('Z', ' UTC') }}
       ({{ last.by }}){% elif not last.running %}Never loaded from Airtable yet.{% endif %}
     {% if running %}<span class="ok">Loading from Airtable now ... reload this page in a minute.</span>{% endif %}
@@ -613,9 +643,9 @@ IM_HTML = """<!doctype html><html><head><title>Item Master - Competitors</title>
 
 {% if pages > 1 %}
 <div class="pager">
-  <a class="pbtn {{ '' if page > 1 else 'off' }}" href="?q={{ q|urlencode }}{{ sort_qs }}&page={{ page - 1 }}">&larr; Previous</a>
+  <a class="pbtn {{ '' if page > 1 else 'off' }}" href="?q={{ q|urlencode }}&{{ filt_qs }}{{ sort_qs }}&page={{ page - 1 }}">&larr; Previous</a>
   <span>Page {{ page }} of {{ pages }}</span>
-  <a class="pbtn {{ '' if page < pages else 'off' }}" href="?q={{ q|urlencode }}{{ sort_qs }}&page={{ page + 1 }}">Next &rarr;</a>
+  <a class="pbtn {{ '' if page < pages else 'off' }}" href="?q={{ q|urlencode }}&{{ filt_qs }}{{ sort_qs }}&page={{ page + 1 }}">Next &rarr;</a>
 </div>
 {% endif %}
 @@EDIT_OPTS@@
@@ -626,6 +656,7 @@ IM_HTML = """<!doctype html><html><head><title>Item Master - Competitors</title>
 @@STOCK_JS@@
 @@SP_JS@@
 @@SORT_JS@@
+@@FILTER_JS@@
 </script>
 </div></body></html>"""
 # card parts from description_gen.py (button, its look and its script)
@@ -644,7 +675,10 @@ IM_HTML = (IM_HTML.replace("@@DESC_HTML@@", description_gen.DESC_HTML).replace("
            .replace("@@SP_JS@@", shopify_prices.SP_JS)
            # Sort by (sort_option.py)
            .replace("@@SORT_HTML@@", sort_option.SORT_HTML).replace("@@SORT_CSS@@", sort_option.SORT_CSS)
-           .replace("@@SORT_JS@@", sort_option.SORT_JS))
+           .replace("@@SORT_JS@@", sort_option.SORT_JS)
+           # Filter: same as the Competitor table (competitors_page.py FILTER_CSS / FILTER_PANEL / FILTER_JS)
+           .replace("@@FILTER_CSS@@", competitors_page.FILTER_CSS).replace("@@FILTER_JS@@", competitors_page.FILTER_JS)
+           .replace("@@FILTER_PANEL@@", competitors_page.FILTER_PANEL.replace("@@BASE@@", "?")))
 
 
 # ============================================================ SECTION 7: routes
@@ -666,6 +700,7 @@ def ensure_table(conn):
 def item_master_page():
     """The Item Master page: search + 50 per page. Stock qty is not selected at all."""
     q = request.args.get("q", "").strip()
+    conds = competitors_page.read_filters(request.args, IM_FILTER_FIELDS)   # Filter panel rows (like Competitor table)
     sorts = sort_option.read_sort(request.args)            # Sort box levels (sort_option.py)
     order = sort_option.order_sql(sorts, {"sku": "im.sku", "brand": "im.brand", "perfume": "im.perfume_name",
                                                    "name": "im.product_name"},
@@ -674,7 +709,7 @@ def item_master_page():
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
         page = 1
-    rows, total, last, counts, edit_opts = [], 0, {}, {}, {}
+    rows, total, last, counts, edit_opts, brands = [], 0, {}, {}, {}, []
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -694,11 +729,25 @@ def item_master_page():
                 allcols = "CONCAT_WS(' ', " + ", ".join(f"im.{c}" for c in SEARCH_COLS) + ")"
                 where = "WHERE " + " AND ".join(f"{allcols} ILIKE %s" for _ in words)
                 params = [f"%{w}%" for w in words]
-        cur.execute(f"SELECT COUNT(*) AS n FROM item_master im {where}", params)
-        total = cur.fetchone()["n"]
         # our fragrantsouq.com link comes from competitor_table (same product = same Airtable record id)
         cur.execute("SELECT to_regclass('competitor_table') IS NOT NULL AS ok")
-        if cur.fetchone()["ok"]:
+        has_ct = cur.fetchone()["ok"]
+        # Filter panel (2026-12-25, like the Competitor table): needs competitor_table for its price / shop fields
+        if conds and has_ct:
+            fw, fp = competitors_page.filter_sql(conds, IM_FILTER_FIELDS, prefix="ct.")
+            if fw:
+                where = (where + " AND " if where else "WHERE ") + " AND ".join(fw)
+                params = list(params) + fp
+        elif conds:
+            log("[ITEM-MASTER] Filter ignored: competitor_table does not exist yet")
+            conds = []
+        cur.execute("SELECT DISTINCT brand FROM item_master WHERE brand IS NOT NULL AND brand <> '' ORDER BY brand")
+        brands = [r["brand"] for r in cur.fetchall()]       # suggestions in the filter's Brand box
+        # competitor_table has one row per product (unique fi_record_id) -> joining it never changes the count
+        count_join = "LEFT JOIN competitor_table ct ON ct.fi_record_id = im.fi_record_id" if has_ct and conds else ""
+        cur.execute(f"SELECT COUNT(*) AS n FROM item_master im {count_join} {where}", params)
+        total = cur.fetchone()["n"]
+        if has_ct:
             link_cols = "ct.our_link, ct.our_title, ct.our_stock"
             # stock NUMBER on fragrantsouq.com (competitor_table.our_stock_qty, Shopify admin) - column made by load-our-links
             cur.execute("SELECT COUNT(*) AS n FROM information_schema.columns "
@@ -728,7 +777,12 @@ def item_master_page():
         IM_HTML, nav_html=competitors_page.render_nav("item", "im-list", counts), nav_css=competitors_page.NAV_CSS,
         rows=rows, total=total, q=q, page=page, pages=pages, shown=SHOWN, labels=LABELS, last=last, not_from_airtable=sorted(NOT_FROM_AIRTABLE),
         running=_load_lock.locked(), admin=can("items.edit"), msg=request.args.get("msg"), edit_opts=edit_opts,
-        sorts=sorts, sort_fields=sort_option.SORT_FIELDS, sort_qs=sort_option.sort_qs(sorts))
+        sorts=sorts, sort_fields=sort_option.SORT_FIELDS, sort_qs=sort_option.sort_qs(sorts),
+        # Filter panel (same as the Competitor table)
+        conds=conds, brands=brands, competitors=list(competitors_page.COMPETITORS),
+        field_list=list(IM_FILTER_FIELDS.items()), ops=competitors_page.FILTER_OPS,
+        filt_labels=competitors_page.describe_filters(conds, IM_FILTER_FIELDS),
+        filt_qs=urlencode([(k, x) for f, o, v in conds for k, x in (("ff", f), ("fo", o), ("fv", v))]))
 
 
 @item_master_bp.post(item_edit.SAVE_URL)

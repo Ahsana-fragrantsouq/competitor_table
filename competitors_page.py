@@ -493,12 +493,14 @@ FILTER_OPS = {
 NUM_SQL = {"eq": "=", "ne": "<>", "gt": ">", "lt": "<", "ge": ">=", "le": "<="}
 
 
-def read_filters(args):
-    """URL ?ff=brand&fo=is&fv=Armaf&ff=price&fo=is&fv=high ... -> list of valid (field, op, value)."""
+def read_filters(args, fields=None):
+    """URL ?ff=brand&fo=is&fv=Armaf&ff=price&fo=is&fv=high ... -> list of valid (field, op, value).
+    fields = the page's own filter fields (Item Master, 2026-12-25); default = Competitor table FILTER_FIELDS."""
+    fields = fields or FILTER_FIELDS
     print(f"[FILTER] Reading filter rows from the URL: ff={args.getlist('ff')} fo={args.getlist('fo')}", flush=True)
     out = []
     for f, o, v in zip(args.getlist("ff"), args.getlist("fo"), args.getlist("fv")):
-        fd = FILTER_FIELDS.get(f)
+        fd = fields.get(f)
         if not fd or o not in dict(FILTER_OPS[fd["type"]]):
             continue
         v = (v or "").strip()
@@ -508,12 +510,13 @@ def read_filters(args):
     return out
 
 
-def describe_filters(conds):
+def describe_filters(conds, fields=None):
     """Filter rows -> readable text for the Filter button, e.g.
     'Price status is Low price · SKU contains 123 · Brand has any of Armaf, Afnan'."""
+    fields = fields or FILTER_FIELDS
     parts = []
     for f, o, v in conds:
-        fd = FILTER_FIELDS[f]
+        fd = fields[f]
         field = fd["label"].split(" (")[0]                          # "Price status (High / Low ...)" -> "Price status"
         op = dict(FILTER_OPS[fd["type"]]).get(o, o).replace("...", "")
         if o in ("empty", "notempty"):
@@ -532,12 +535,15 @@ def describe_filters(conds):
     return text
 
 
-def filter_sql(conds):
-    """(field, op, value) list -> (list of SQL pieces, params). Unknown values are skipped."""
+def filter_sql(conds, fields=None, prefix=""):
+    """(field, op, value) list -> (list of SQL pieces, params). Unknown values are skipped.
+    fields / prefix (Item Master, 2026-12-25): the page's own filter fields + table name put before the competitor
+    columns (e.g. "ct."); default = Competitor table."""
+    fields = fields or FILTER_FIELDS
     print(f"[FILTER] Turning {len(conds)} filter condition(s) into SQL: {conds}", flush=True)
     where, params = [], []
     for f, o, v in conds:
-        fd = FILTER_FIELDS[f]
+        fd = fields[f]
         if fd["type"] == "choice":                     # Price status / Fragrantsouq.com: fixed choices
             sql_map = fd.get("sql") or {k: c for k, (_, c) in PRICE_FILTERS.items()}
             if v not in sql_map:
@@ -550,14 +556,14 @@ def filter_sql(conds):
             if not picked:
                 continue
             if o == "cheapest":                        # shop is (one of) the least priced website(s)
-                parts = ["least_priced_website ILIKE %s" for _ in picked]
+                parts = [f"{prefix}least_priced_website ILIKE %s" for _ in picked]
                 params += [f"%{n}%" for n in picked]
                 where.append("(" + " OR ".join(parts) + ")")
                 continue
             if o == "instock":
-                parts = [f"({COMPETITORS[n]}_link IS NOT NULL AND {COMPETITORS[n]}_stock)" for n in picked]
+                parts = [f"({prefix}{COMPETITORS[n]}_link IS NOT NULL AND {prefix}{COMPETITORS[n]}_stock)" for n in picked]
             else:
-                parts = [f"{COMPETITORS[n]}_link IS NOT NULL" for n in picked]
+                parts = [f"{prefix}{COMPETITORS[n]}_link IS NOT NULL" for n in picked]
             if o == "allof":
                 where.append("(" + " AND ".join(parts) + ")")
             elif o == "noneof":
@@ -594,6 +600,169 @@ def filter_sql(conds):
         elif o == "notcontains":
             where.append(f"({col} IS NULL OR {col} NOT ILIKE %s)"); params.append(f"%{v}%")
     return where, params
+
+
+# ---- SHARED FILTER PARTS (2026-12-25, user: "in item master use same filter section as competitor table"):
+# the Filter panel, its look and its script are used by the Competitor table AND Item Master (item_master.py),
+# so both pages always have the same filter. @@BASE@@ in FILTER_PANEL = start of the Quick links of that page.
+FILTER_CSS = """ .clear{align-self:center;color:var(--gold);padding:0 6px}
+ .fbtn{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:0 16px;
+       font-size:16px;cursor:pointer;min-height:48px}
+ .fquick{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+ .fquick a{border:1px solid var(--line);border-radius:999px;padding:7px 14px;color:var(--text);text-decoration:none;font-size:14px}
+ .fquick a:hover{background:#f2d675;color:#1c1b19;border-color:#f2d675}
+ .fbtn.on{background:#e3f5e1;color:#1c5a24;border-color:#b9e3b4;font-weight:600}
+ .fpanel{flex-basis:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:6px}
+ .ftitle{color:var(--muted);font-size:14px;margin-bottom:10px}
+ .frow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+ .fwhere{width:52px;color:var(--muted);font-size:14px}
+ .frow select,.frow input{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;
+       padding:10px 12px;font-size:15px}
+ .fval input,.fval select{min-width:180px}
+ .chips{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--line);
+        border-radius:10px;padding:6px 8px;min-width:220px}
+ .chip{background:#e3f5e1;color:#1c5a24;border-radius:999px;padding:4px 10px;font-size:14px}
+ .chip b{cursor:pointer;margin-left:2px}
+ .chip-add{border:0 !important;background:transparent !important;padding:4px !important;min-width:120px !important;outline:none}
+ .fdel{background:none;border:0;color:var(--muted);font-size:18px;cursor:pointer}
+ .fadd{background:none;border:0;color:var(--gold);font-size:15px;cursor:pointer;padding:6px 0}
+ .factions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
+ .fcancel{background:none;border:0;color:var(--text);font-size:15px;cursor:pointer}
+ .fapply{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:10px 18px;font-weight:600;cursor:pointer}
+"""
+
+FILTER_PANEL = """    <div class="fpanel" id="fpanel" hidden>
+      <div class="fquick">
+        <span class="ftitle">Quick:</span>
+        <a href="@@BASE@@ff=price&fo=is&fv=high">High price</a>
+        <a href="@@BASE@@ff=price&fo=is&fv=low">Low price</a>
+        <a href="@@BASE@@ff=price&fo=is&fv=none">No competitor price</a>
+        <a href="@@BASE@@ff=website&fo=is&fv=no">Not on fragrantsouq.com</a>
+      </div>
+      <div class="ftitle">In this view, show records</div>
+      <div id="frows"></div>
+      <button type="button" class="fadd" onclick="addRow()">+ Add condition</button>
+      <div class="factions">
+        <button type="button" class="fcancel" onclick="cancelFilter()">Cancel</button>
+        <button type="submit" class="fapply">Apply</button>
+      </div>
+    </div>
+"""
+
+FILTER_JS = """  // ---- Airtable-style filter panel ----
+  var FIELD_LIST = {{ field_list|tojson }}, OPS = {{ ops|tojson }}, CONDS = {{ conds|tojson }};
+  var FIELDS = {}; FIELD_LIST.forEach(function (f) { FIELDS[f[0]] = f[1]; });   // same order as in Python
+  var EMPTY_OPS = ["empty", "notempty"];
+
+  function toggleFilter() {
+    var p = document.getElementById("fpanel");
+    p.hidden = !p.hidden;
+    if (!p.hidden && !document.querySelector("#frows .frow")) addRow();     // start with one empty row
+  }
+
+  function cancelFilter() {
+    // QA FIX N3 (2026-12-16, user: "yes, fix the Cancel bugs"): changed / added rows are dropped, the filter in use comes back
+    document.getElementById("frows").innerHTML = "";
+    CONDS.forEach(function (c) { addRow(c[0], c[1], c[2]); });
+    document.getElementById("fpanel").hidden = true;
+    console.log("[FILTER] cancelled");
+  }
+
+  function chipBox(value, listId, word) {
+    // Airtable-like picker: chosen brands as chips (x to remove) + a box to add more (suggests brand names)
+    var wrap = document.createElement("span"); wrap.className = "chips";
+    var hidden = document.createElement("input"); hidden.type = "hidden"; hidden.name = "fv";
+    var list = (value || "").split("||").filter(Boolean);
+    var add = document.createElement("input"); add.type = "text"; add.placeholder = "+ add " + (word || "brand");
+    add.setAttribute("list", listId || "brandlist"); add.className = "chip-add";
+    function draw() {
+      wrap.querySelectorAll(".chip").forEach(function (c) { c.remove(); });
+      list.forEach(function (b, i) {
+        var c = document.createElement("span"); c.className = "chip"; c.textContent = b + " ";
+        var x = document.createElement("b"); x.textContent = "×"; x.title = "Remove";
+        x.onclick = function () { list.splice(i, 1); draw(); };
+        c.appendChild(x); wrap.insertBefore(c, add);
+      });
+      hidden.value = list.join("||");
+    }
+    function addCurrent() {
+      var b = add.value.trim();
+      if (b && list.indexOf(b) < 0) list.push(b);
+      add.value = ""; draw();
+    }
+    add.onchange = addCurrent;                                         // picked from suggestions
+    add.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); addCurrent(); } };
+    wrap.appendChild(add); wrap.appendChild(hidden); draw();
+    return wrap;
+  }
+
+  function valueBox(field, value, op) {
+    // choice field -> dropdown, number -> number box, brand "has any/none of" -> chips, text -> text box
+    var f = FIELDS[field];
+    if (f.type === "comp") return chipBox(value, "complist", "competitor");      // competitor names as chips
+    if (f.type === "multi" && (op === "anyof" || op === "noneof")) return chipBox(value);
+    if (f.type === "choice") {
+      var sel = document.createElement("select"); sel.name = "fv";
+      (f.order || ["low", "high", "none"]).forEach(function (k) {
+        var o = new Option(f.choices[k], k); if (k === value) o.selected = true; sel.add(o);
+      });
+      return sel;
+    }
+    var inp = document.createElement("input"); inp.name = "fv"; inp.value = value || "";
+    inp.type = f.type === "number" ? "number" : "text"; if (f.type === "number") inp.step = "0.01";
+    inp.placeholder = "Enter a value";
+    if (field === "brand") inp.setAttribute("list", "brandlist");     // brand "contains": suggestions too
+    return inp;
+  }
+
+  function addRow(field, op, value) {
+    field = field || "price";
+    var row = document.createElement("div"); row.className = "frow";
+    var where = document.createElement("span"); where.className = "fwhere";
+    where.textContent = document.querySelector("#frows .frow") ? "and" : "Where";
+
+    var fs = document.createElement("select"); fs.name = "ff";
+    FIELD_LIST.forEach(function (f) { var o = new Option(f[1].label, f[0]); if (f[0] === field) o.selected = true; fs.add(o); });
+
+    var os = document.createElement("select"); os.name = "fo";
+    var cell = document.createElement("span"); cell.className = "fval";
+
+    function fillOps(selected) {
+      os.innerHTML = "";
+      OPS[FIELDS[fs.value].type].forEach(function (p) { var o = new Option(p[1], p[0]); if (p[0] === selected) o.selected = true; os.add(o); });
+    }
+    function fillValue(v) {
+      cell.innerHTML = "";
+      if (EMPTY_OPS.indexOf(os.value) >= 0) {                 // "is empty" needs no value
+        var h = document.createElement("input"); h.type = "hidden"; h.name = "fv"; h.value = "";
+        cell.appendChild(h); return;
+      }
+      var box = valueBox(fs.value, v, os.value);
+      cell.appendChild(box);
+    }
+    fs.onchange = function () { fillOps(); fillValue(); };
+    os.onchange = function () {
+      // keep what was typed/picked when switching operator (chips <-> text: keep first brand only)
+      var cur = cell.querySelector("[name=fv]"); var v = cur ? cur.value : "";
+      var multi = FIELDS[fs.value].type === "comp" || os.value === "anyof" || os.value === "noneof";
+      fillValue(multi ? v : v.split("||")[0]);
+    };
+
+    var del = document.createElement("button"); del.type = "button"; del.className = "fdel"; del.innerHTML = "&#128465;";
+    del.title = "Remove condition";
+    del.onclick = function () {
+      row.remove();
+      var first = document.querySelector("#frows .frow .fwhere"); if (first) first.textContent = "Where";
+    };
+
+    fillOps(op); fillValue(value);
+    [where, fs, os, cell, del].forEach(function (el) { row.appendChild(el); });
+    document.getElementById("frows").appendChild(row);
+  }
+
+  // rebuild the rows that are active now (so you can see / change them)
+  CONDS.forEach(function (c) { addRow(c[0], c[1], c[2]); });
+"""
 
 
 # ============================================================ SECTION 5: helpers (second least, database, tab counts)
@@ -663,30 +832,7 @@ HTML = """
 {{ nav_css|safe }}
  .bar{display:flex;gap:8px;margin:14px 0 6px;flex-wrap:wrap}
  .bar select{max-width:100%}
- .clear{align-self:center;color:var(--gold);padding:0 6px}
- .fbtn{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:0 16px;
-       font-size:16px;cursor:pointer;min-height:48px}
- .fquick{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
- .fquick a{border:1px solid var(--line);border-radius:999px;padding:7px 14px;color:var(--text);text-decoration:none;font-size:14px}
- .fquick a:hover{background:#f2d675;color:#1c1b19;border-color:#f2d675}
- .fbtn.on{background:#e3f5e1;color:#1c5a24;border-color:#b9e3b4;font-weight:600}
- .fpanel{flex-basis:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:6px}
- .ftitle{color:var(--muted);font-size:14px;margin-bottom:10px}
- .frow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
- .fwhere{width:52px;color:var(--muted);font-size:14px}
- .frow select,.frow input{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;
-       padding:10px 12px;font-size:15px}
- .fval input,.fval select{min-width:180px}
- .chips{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--line);
-        border-radius:10px;padding:6px 8px;min-width:220px}
- .chip{background:#e3f5e1;color:#1c5a24;border-radius:999px;padding:4px 10px;font-size:14px}
- .chip b{cursor:pointer;margin-left:2px}
- .chip-add{border:0 !important;background:transparent !important;padding:4px !important;min-width:120px !important;outline:none}
- .fdel{background:none;border:0;color:var(--muted);font-size:18px;cursor:pointer}
- .fadd{background:none;border:0;color:var(--gold);font-size:15px;cursor:pointer;padding:6px 0}
- .factions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
- .fcancel{background:none;border:0;color:var(--text);font-size:15px;cursor:pointer}
- .fapply{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:10px 18px;font-weight:600;cursor:pointer}
+@@FILTER_CSS@@
  .bar input,.bar select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;
        padding:13px 14px;font-size:16px}
  .bar input{flex:1;min-width:0}
@@ -877,22 +1023,7 @@ HTML = """
 
     {% if src.kind == 'competitor' %}
     {# Airtable-style filter panel: each row = Where <field> <operator> <value>; all rows must match (AND) #}
-    <div class="fpanel" id="fpanel" hidden>
-      <div class="fquick">
-        <span class="ftitle">Quick:</span>
-        <a href="?tab=competitor&ff=price&fo=is&fv=high">High price</a>
-        <a href="?tab=competitor&ff=price&fo=is&fv=low">Low price</a>
-        <a href="?tab=competitor&ff=price&fo=is&fv=none">No competitor price</a>
-        <a href="?tab=competitor&ff=website&fo=is&fv=no">Not on fragrantsouq.com</a>
-      </div>
-      <div class="ftitle">In this view, show records</div>
-      <div id="frows"></div>
-      <button type="button" class="fadd" onclick="addRow()">+ Add condition</button>
-      <div class="factions">
-        <button type="button" class="fcancel" onclick="cancelFilter()">Cancel</button>
-        <button type="submit" class="fapply">Apply</button>
-      </div>
-    </div>
+@@FILTER_PANEL@@
     <datalist id="brandlist">{% for b in brands %}<option value="{{ b }}">{% endfor %}</datalist>
     <datalist id="complist">{% for c in competitors %}<option value="{{ c }}">{% endfor %}</datalist>
     {% endif %}
@@ -1167,119 +1298,7 @@ HTML = """
 {% if src.kind == 'competitor' %}
 {# ======== 6e scripts: Update price, Update all, suggestion OK / Not OK, filters, show out of stock ======== #}
 <script>
-  // ---- Airtable-style filter panel ----
-  var FIELD_LIST = {{ field_list|tojson }}, OPS = {{ ops|tojson }}, CONDS = {{ conds|tojson }};
-  var FIELDS = {}; FIELD_LIST.forEach(function (f) { FIELDS[f[0]] = f[1]; });   // same order as in Python
-  var EMPTY_OPS = ["empty", "notempty"];
-
-  function toggleFilter() {
-    var p = document.getElementById("fpanel");
-    p.hidden = !p.hidden;
-    if (!p.hidden && !document.querySelector("#frows .frow")) addRow();     // start with one empty row
-  }
-
-  function cancelFilter() {
-    // QA FIX N3 (2026-12-16, user: "yes, fix the Cancel bugs"): changed / added rows are dropped, the filter in use comes back
-    document.getElementById("frows").innerHTML = "";
-    CONDS.forEach(function (c) { addRow(c[0], c[1], c[2]); });
-    document.getElementById("fpanel").hidden = true;
-    console.log("[FILTER] cancelled");
-  }
-
-  function chipBox(value, listId, word) {
-    // Airtable-like picker: chosen brands as chips (x to remove) + a box to add more (suggests brand names)
-    var wrap = document.createElement("span"); wrap.className = "chips";
-    var hidden = document.createElement("input"); hidden.type = "hidden"; hidden.name = "fv";
-    var list = (value || "").split("||").filter(Boolean);
-    var add = document.createElement("input"); add.type = "text"; add.placeholder = "+ add " + (word || "brand");
-    add.setAttribute("list", listId || "brandlist"); add.className = "chip-add";
-    function draw() {
-      wrap.querySelectorAll(".chip").forEach(function (c) { c.remove(); });
-      list.forEach(function (b, i) {
-        var c = document.createElement("span"); c.className = "chip"; c.textContent = b + " ";
-        var x = document.createElement("b"); x.textContent = "×"; x.title = "Remove";
-        x.onclick = function () { list.splice(i, 1); draw(); };
-        c.appendChild(x); wrap.insertBefore(c, add);
-      });
-      hidden.value = list.join("||");
-    }
-    function addCurrent() {
-      var b = add.value.trim();
-      if (b && list.indexOf(b) < 0) list.push(b);
-      add.value = ""; draw();
-    }
-    add.onchange = addCurrent;                                         // picked from suggestions
-    add.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); addCurrent(); } };
-    wrap.appendChild(add); wrap.appendChild(hidden); draw();
-    return wrap;
-  }
-
-  function valueBox(field, value, op) {
-    // choice field -> dropdown, number -> number box, brand "has any/none of" -> chips, text -> text box
-    var f = FIELDS[field];
-    if (f.type === "comp") return chipBox(value, "complist", "competitor");      // competitor names as chips
-    if (f.type === "multi" && (op === "anyof" || op === "noneof")) return chipBox(value);
-    if (f.type === "choice") {
-      var sel = document.createElement("select"); sel.name = "fv";
-      (f.order || ["low", "high", "none"]).forEach(function (k) {
-        var o = new Option(f.choices[k], k); if (k === value) o.selected = true; sel.add(o);
-      });
-      return sel;
-    }
-    var inp = document.createElement("input"); inp.name = "fv"; inp.value = value || "";
-    inp.type = f.type === "number" ? "number" : "text"; if (f.type === "number") inp.step = "0.01";
-    inp.placeholder = "Enter a value";
-    if (field === "brand") inp.setAttribute("list", "brandlist");     // brand "contains": suggestions too
-    return inp;
-  }
-
-  function addRow(field, op, value) {
-    field = field || "price";
-    var row = document.createElement("div"); row.className = "frow";
-    var where = document.createElement("span"); where.className = "fwhere";
-    where.textContent = document.querySelector("#frows .frow") ? "and" : "Where";
-
-    var fs = document.createElement("select"); fs.name = "ff";
-    FIELD_LIST.forEach(function (f) { var o = new Option(f[1].label, f[0]); if (f[0] === field) o.selected = true; fs.add(o); });
-
-    var os = document.createElement("select"); os.name = "fo";
-    var cell = document.createElement("span"); cell.className = "fval";
-
-    function fillOps(selected) {
-      os.innerHTML = "";
-      OPS[FIELDS[fs.value].type].forEach(function (p) { var o = new Option(p[1], p[0]); if (p[0] === selected) o.selected = true; os.add(o); });
-    }
-    function fillValue(v) {
-      cell.innerHTML = "";
-      if (EMPTY_OPS.indexOf(os.value) >= 0) {                 // "is empty" needs no value
-        var h = document.createElement("input"); h.type = "hidden"; h.name = "fv"; h.value = "";
-        cell.appendChild(h); return;
-      }
-      var box = valueBox(fs.value, v, os.value);
-      cell.appendChild(box);
-    }
-    fs.onchange = function () { fillOps(); fillValue(); };
-    os.onchange = function () {
-      // keep what was typed/picked when switching operator (chips <-> text: keep first brand only)
-      var cur = cell.querySelector("[name=fv]"); var v = cur ? cur.value : "";
-      var multi = FIELDS[fs.value].type === "comp" || os.value === "anyof" || os.value === "noneof";
-      fillValue(multi ? v : v.split("||")[0]);
-    };
-
-    var del = document.createElement("button"); del.type = "button"; del.className = "fdel"; del.innerHTML = "&#128465;";
-    del.title = "Remove condition";
-    del.onclick = function () {
-      row.remove();
-      var first = document.querySelector("#frows .frow .fwhere"); if (first) first.textContent = "Where";
-    };
-
-    fillOps(op); fillValue(value);
-    [where, fs, os, cell, del].forEach(function (el) { row.appendChild(el); });
-    document.getElementById("frows").appendChild(row);
-  }
-
-  // rebuild the rows that are active now (so you can see / change them)
-  CONDS.forEach(function (c) { addRow(c[0], c[1], c[2]); });
+@@FILTER_JS@@
 </script>
 {% endif %}
 <script>
@@ -1399,7 +1418,9 @@ HTML = """
 
 
 # LOP / MOP parts of the page come from price_limits.py (SECTION 4 there): look, boxes, Save script
-HTML = (HTML.replace("@@LIMITS_CSS@@", price_limits.LIMITS_CSS)
+HTML = (HTML.replace("@@FILTER_CSS@@", FILTER_CSS).replace("@@FILTER_JS@@", FILTER_JS)   # shared filter parts
+            .replace("@@FILTER_PANEL@@", FILTER_PANEL.replace("@@BASE@@", "?tab=competitor&"))
+            .replace("@@LIMITS_CSS@@", price_limits.LIMITS_CSS)
             .replace("@@LIMITS_CARD@@", price_limits.LIMITS_CARD_HTML)
             .replace("@@LIMITS_JS@@", price_limits.LIMITS_JS)
             # Skip automatic price checkbox (skip_auto.py SECTION 2)
