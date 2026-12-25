@@ -1810,6 +1810,23 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
  .newtagb{background:#e3f5e1;color:#1c5a24;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700}
  .n{width:70px;flex:0 0 auto;text-align:right}
  .ahead{width:34px;flex:0 0 auto;text-align:center}
+ /* SKU Prefix column + pencil (super admins, 2026-12-25) */
+ .pfx{width:78px;flex:0 0 auto;display:flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;color:var(--muted)}
+ .bhead .pfx{color:var(--muted)}
+ .pfxv{color:var(--text);font-weight:600;letter-spacing:.5px}
+ .pfxedit{background:none;border:1px solid var(--line);color:var(--gold);border-radius:6px;padding:1px 6px;font-size:13px;cursor:pointer}
+ .pfxdlg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:60;padding:16px}
+ .pfxdlg[hidden]{display:none}
+ .pfxbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;max-width:420px;width:100%}
+ .pfxbox h3{margin:0 0 10px;font-size:17px}
+ .pfxbox input{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+               font-size:16px;width:120px;text-transform:uppercase}
+ .pfxbox .pfxmsg{font-size:14px;margin:10px 0;color:var(--muted)} .pfxbox .pfxmsg.err{color:#e0806c}
+ .pfxbox .pfxbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+ .pfxbox button{border-radius:10px;padding:9px 16px;font-size:15px;cursor:pointer}
+ .pfxbox .pfxgo{background:#f2d675;color:#1c1b19;border:0;font-weight:700} .pfxbox .pfxgo:disabled{opacity:.6;cursor:wait}
+ .pfxbox .pfxno{background:none;border:1px solid var(--line);color:var(--muted)}
+ @media (max-width:520px){.pfx{width:62px}.brow,.bhead{gap:8px;padding-left:12px;padding-right:12px}}
  #blist .apick{margin:0 7px}                                 /* 20px box + 14px = same width as the "Auto" heading */
  /* ---- Daily competitor update box (Automate) ---- */
  .daily .drow{flex-wrap:wrap}
@@ -1960,7 +1977,8 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
    · {{ brands|sum(attribute='n') }} products</p>
 <p class="hint">Tick a brand = <b>automatic</b>: its UAE Price in Airtable follows the suggested price (now, and after every
    price update). Untick = <b>manual</b>. Currently {{ auto_set|length }} brand{{ '' if auto_set|length == 1 else 's' }} on automatic.</p>
-{# SKU Prefix + Next SKU number are NOT shown - they are only in the database (table brand_sku, brand_sku.py) #}
+{# SKU Prefix shown (2026-12-25, user: "add SKU prefix and edit option for sku prefix only for superadmin");
+   Next SKU number is still only in the database (table brand_sku, brand_sku.py) #}
 {% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
 {# ---- Create new brand (admins): Brand name + SKU prefix -> POST /brand-sku/create (brand_sku.py checks both are new) ---- #}
 {% if can('items.edit') or can('items.create') %}
@@ -2043,7 +2061,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
 {% endif %}
 <div class="blist" id="blist">
   {# column headings (not a .brow, so the live search never hides it) #}
-  <div class="bhead"><span class="bname">Brand Name</span><span class="n">Products</span><span class="ahead">Auto</span></div>
+  <div class="bhead"><span class="bname">Brand Name</span><span class="pfx">SKU Prefix</span><span class="n">Products</span><span class="ahead">Auto</span></div>
   {% for b in brands %}
   <div class="brow" data-name="{{ b.brand|lower }}" data-n="{{ b.n }}">
     <a href="/competitors?tab=competitor&ff=brand&fo=anyof&fv={{ b.brand|urlencode }}" title="Open {{ b.brand }} in the competitor table">{{ b.brand }}</a>
@@ -2051,6 +2069,10 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
     {% if b.created_by %}<span class="newtagb" title="Created on our website by {{ b.created_by }}">NEW BRAND</span>{% endif %}
     {# round arrow = refresh only this brand (brand_refresh.py) #}
     @@RF_ROW@@
+    {% set px = prefixes.get(b.brand|lower, '') %}
+    <span class="pfx"><span class="pfxv">{{ px or '-' }}</span>{% if px and is_super_admin() %}<button type="button" class="pfxedit"
+          title="Change the SKU prefix (super admin)" data-brand="{{ b.brand }}" data-prefix="{{ px }}"
+          onclick="pfxOpen(this)">&#9998;</button>{% endif %}</span>
     <span class="n">{{ b.n }}</span>
     {# ticked = automatic. data-was = saved state, so only real changes are sent #}
     <input type="checkbox" class="apick" data-brand="{{ b.brand }}" data-was="{{ 1 if b.brand|lower in auto_set else 0 }}"
@@ -2060,6 +2082,70 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
   <div class="empty">No brands found{% if q %} for "{{ q }}"{% endif %}.</div>
   {% endfor %}
 </div>
+{# ---- Change SKU prefix (super admins, 2026-12-25): step 1 = check (what would change), step 2 = Change.
+   POST /brand-sku/prefix (brand_sku.py SECTION 4b): ABC1001 -> XYZ1001 for that brand's products only ---- #}
+{% if is_super_admin() %}
+<div class="pfxdlg" id="pfxdlg" hidden onclick="if (event.target === this) pfxClose()">
+  <form class="pfxbox" onsubmit="pfxGo(); return false;">
+    <h3>Change SKU prefix &middot; <span id="pfxbrand"></span></h3>
+    <label class="hint">New SKU prefix (3-4 letters)<br>
+      <input id="pfxnew" maxlength="4" pattern="[A-Za-z]{3,4}" required autocomplete="off" oninput="pfxReset()"></label>
+    <div class="pfxmsg" id="pfxmsg"></div>
+    <div class="pfxbtns">
+      <button type="submit" class="pfxgo" id="pfxgo">Check</button>
+      <button type="button" class="pfxno" onclick="pfxClose()">Cancel</button>
+    </div>
+  </form>
+</div>
+<script>
+  var pfxBrand = "", pfxChecked = false;
+  function pfxOpen(btn) {
+    pfxBrand = btn.dataset.brand;
+    document.getElementById("pfxbrand").textContent = pfxBrand + " (now " + btn.dataset.prefix + ")";
+    document.getElementById("pfxnew").value = "";
+    pfxReset();
+    document.getElementById("pfxdlg").hidden = false;
+    document.getElementById("pfxnew").focus();
+    console.log("[BRANDS] Change SKU prefix opened: " + pfxBrand);
+  }
+  function pfxClose() { document.getElementById("pfxdlg").hidden = true; }
+  function pfxReset() {                          // typing a new prefix -> check again before Change
+    pfxChecked = false;
+    var b = document.getElementById("pfxgo"); b.textContent = "Check"; b.disabled = false;
+    var m = document.getElementById("pfxmsg"); m.className = "pfxmsg";
+    m.textContent = "Only this brand's SKUs that start with its prefix change; the numbers stay (ABC1001 -> XYZ1001).";
+  }
+  async function pfxGo() {
+    var b = document.getElementById("pfxgo"), m = document.getElementById("pfxmsg");
+    var p = document.getElementById("pfxnew").value.trim().toUpperCase(), save = pfxChecked;
+    b.disabled = true; b.textContent = save ? "Changing ..." : "Checking ...";
+    try {
+      var r = await fetch("/brand-sku/prefix", {method: "POST", headers: {"Content-Type": "application/json"},
+                          body: JSON.stringify({brand: pfxBrand, sku_prefix: p, save: save})});
+      var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+      if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+      var ex = (d.examples || []).map(function (e) { return e[0] + " -> " + e[1]; }).join(", ");
+      if (!save) {
+        m.className = "pfxmsg";
+        m.textContent = d.old + " -> " + d.new + ": " + d.count + " product" + (d.count === 1 ? "" : "s") +
+                        " will get a new SKU" + (ex ? " (" + ex + (d.count > 5 ? ", ..." : "") + ")" : "") +
+                        ". Also changed in the Shopify store. Press Change to save.";
+        pfxChecked = true; b.disabled = false; b.textContent = "Change";
+        console.log("[BRANDS] Prefix check " + pfxBrand + ": " + d.old + " -> " + d.new + ", " + d.count + " products");
+      } else {
+        console.log("[BRANDS] Prefix changed " + pfxBrand + ": " + d.old + " -> " + d.new + ", " + d.count + " products");
+        location.href = "/item-master/brands?msg=" + encodeURIComponent("SKU prefix of " + d.brand + " changed " +
+                        d.old + " -> " + d.new + ": " + d.count + " product SKUs changed" +
+                        (d.count ? " (Shopify SKUs are being changed now, about " + Math.ceil(d.count * 1.5 / 60) + " min)" : ""));
+      }
+    } catch (e) {
+      m.className = "pfxmsg err"; m.textContent = (save ? "Not changed: " : "") + e.message;
+      console.log("[BRANDS] Prefix " + (save ? "change" : "check") + " refused: " + e.message);
+      pfxChecked = false; b.disabled = false; b.textContent = "Check";
+    }
+  }
+</script>
+{% endif %}
 <script>
   // live search: hides brands that don't contain the typed text (no page reload needed)
   (function () {
@@ -2245,6 +2331,7 @@ def settings_page(key=None):
         print(f"[SETTINGS] Unknown option '{key}' -> showing all settings", flush=True)
     print(f"[SETTINGS] Opened: {option[1] if option else 'all settings'}", flush=True)
     counts, brands, auto_set = {}, [], set()
+    prefixes = {}                              # brand (lower case) -> SKU prefix (2026-12-25)
     discount_box = ""                                       # Auto discount rate box (only on /settings/discount)
     users = []
     roles, roles_box = [], ""                               # User management role lists / Role management box
@@ -2288,6 +2375,14 @@ def settings_page(key=None):
                     cur.execute("SELECT LOWER(brand) AS b FROM brand_automation WHERE auto")
                     auto_set = {r["b"] for r in cur.fetchall()}
                 print(f"[AUTOMATE] {len(auto_set)} brands on automatic", flush=True)
+                # 2026-12-25 ( user: "in this add SKU prefix and edit option for sku prefix only for
+                # superadmin"): the SKU prefix of each brand (brand_sku, same lookup as Create a new item)
+                try:
+                    import brand_sku
+                    prefixes = {k: (v[0] or "").strip().upper() for k, v in brand_sku.get_map(cur).items() if v[0]}
+                except Exception as ex:
+                    conn.rollback()
+                    print(f"[BRANDS] SKU prefixes not loaded ({ex})", flush=True)
                 print(f"[AUTOMATE] Search {q!r}: {len(brands)} brands, "
                       f"{sum(b['n'] for b in brands)} products", flush=True)
         finally:
@@ -2299,7 +2394,7 @@ def settings_page(key=None):
     nav_html = (render_nav("item", "im-brands", counts) if key == "brands"          # Brands sits under Item Master
                 else render_nav("settings", option[0] if option else None, counts))
     return render_template_string(SETTINGS_HTML, nav_html=nav_html,
-                                  nav_css=NAV_CSS, option=option, options=SETTINGS_OPTIONS, brands=brands, q=q, auto_set=auto_set,
+                                  nav_css=NAV_CSS, option=option, options=SETTINGS_OPTIONS, brands=brands, q=q, auto_set=auto_set, prefixes=prefixes,
                                   discount_box=discount_box, error=request.args.get("error"),   # error = Users page messages
                                   daily=daily, users=users, admin=is_admin(), roles=roles, roles_box=roles_box,
                                   role_names={**dict(roles), "main_admin": "Super admin"},   # 2026-12-14, user: "instead of main admin change to super admin"
