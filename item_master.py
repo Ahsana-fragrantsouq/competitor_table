@@ -860,7 +860,7 @@ def item_master_option_usage():
     if not (can("items.edit") or can("items.delete")):
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     col, value = request.args.get("field", ""), request.args.get("value", "")
-    if col not in item_edit.ADD_COLS or not value.strip():
+    if col not in item_edit.RENAME_COLS or not value.strip():
         return jsonify({"ok": False, "error": "unknown list"}), 400
     conn = _hooks["connect"]()
     try:
@@ -871,7 +871,7 @@ def item_master_option_usage():
 
 @item_master_bp.post(item_edit.OPTION_URL)
 def item_master_option_change():
-    """Rename (everywhere) or delete (only when unused) one option of Product type / Type / Category / Size."""
+    """Rename (everywhere) or delete (only when unused) one option of Product type / Type / Size (not Category, 2026-12-25)."""
     body = request.get_json(silent=True) or {}
     action, col = body.get("action"), body.get("field") or ""
     need = "items.edit" if action == "rename" else "items.delete" if action == "delete" else None

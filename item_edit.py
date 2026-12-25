@@ -62,6 +62,9 @@ EDIT_COLS = [
 EDITABLE = [c for c, _, _ in EDIT_COLS]
 PICK_COLS = [c for c, _, k in EDIT_COLS if k.startswith("pick")]
 ADD_COLS = [c for c, _, k in EDIT_COLS if k == "pick"]          # these may get new options
+# TEST SITE (2026-12-25, user: "for category no need of edit option"): Category options get no pencil / cross
+# (no rename, no delete) - only these lists can be renamed / deleted from.
+RENAME_COLS = [c for c in ADD_COLS if c != "category"]
 MONEY_COLS = [c for c, _, k in EDIT_COLS if k == "money"]
 PRICE_COLS = [c for c in MONEY_COLS if "_comparison_" not in c]                  # the 5 market prices
 COMPARE_OF = {c: c.replace("_price", "_comparison_price") for c in PRICE_COLS}  # price -> its comparison price
@@ -146,7 +149,7 @@ def _v2_options(cur):
 
 def rename_option(conn, col, old, new, user):
     """Rename one option everywhere. Returns ({product id: changed columns}, error or None)."""
-    if col not in ADD_COLS:
+    if col not in RENAME_COLS:
         return {}, "this list cannot be changed here"
     old, new = " ".join((old or "").split()), " ".join((new or "").split())
     if not old or not new:
@@ -209,7 +212,7 @@ def rename_option(conn, col, old, new, user):
 
 def delete_option(conn, col, value, user):
     """Delete one option from the list, only when no product has it. Returns error or None."""
-    if col not in ADD_COLS:
+    if col not in RENAME_COLS:
         return "this list cannot be changed here"
     value = " ".join((value or "").split())
     cur = conn.cursor()
@@ -329,7 +332,8 @@ EDIT_FORM = """{% if can('items.edit') %}
 
 # the pick lists, ONCE per page (not per card): ITEM_OPTS = {column: [values]}
 EDIT_OPTS = """{% if can('items.edit') %}<script>var ITEM_OPTS = {{ edit_opts|tojson }};
-var ITEM_OPT_CAN = {edit: {{ can('items.edit')|tojson }}, del: {{ can('items.delete')|tojson }}};</script>{% endif %}"""
+var ITEM_OPT_CAN = {edit: {{ can('items.edit')|tojson }}, del: {{ can('items.delete')|tojson }}};
+var ITEM_OPT_TOOLS = """ + json.dumps(RENAME_COLS) + """;  // lists with pencil / cross (no Category, 2026-12-25)</script>{% endif %}"""
 OPTION_URL = "/item-master/option"          # GET = how many products have it, POST = rename / delete (item_master.py)
 
 EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
@@ -365,7 +369,7 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
       if (cls === "add") d.appendChild(document.createTextNode("Add option: "));
       var s = document.createElement("span"); s.textContent = text; d.appendChild(s);
       d.onmousedown = function (e) { e.preventDefault(); choose(v, isNew); };
-      if (canAdd && v && !isNew) {
+      if (canAdd && v && !isNew && ITEM_OPT_TOOLS.indexOf(col) >= 0) {
         if (ITEM_OPT_CAN.edit) tool(d, "\\u270E", "", "Rename (also in every product that has it)",
                                     function () { optRename(col, v); });
         if (ITEM_OPT_CAN.del) tool(d, "\\u2715", "del", "Delete (only when no product has it)",
