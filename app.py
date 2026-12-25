@@ -397,6 +397,46 @@ def test_banner(resp):
     return resp
 
 
+# ---- BACK TO TOP button (2026-12-25, user: "add a floating button to move top from bottom"; production 2026-12-25,
+# user: "push floating button to production"): a round gold-edged arrow button in the bottom-right corner of EVERY page. Hidden at the top; shows once the page is scrolled down
+# about one screen; a click glides back to the top. Added just before </body> (runs before gzip_response, like
+# test_banner). A page that already has it is not given a second one.
+# QA FIX M1 (2026-12-25, user: "fix H1 and M1 now"): the button was layered ABOVE popups (z-index 99998) and could cover
+# their OK / Update buttons on a phone. Now z-index 40: above the page, below every popup, backdrop and drop-down list
+# (those use 50 and up). When the bottom bar of ticked rows (.bulkbar) shows, the button moves up above it.
+TOP_BTN = ('<style>#ffTopBtn{position:fixed;right:18px;bottom:max(18px,env(safe-area-inset-bottom,0px));'
+           'z-index:40;width:46px;height:46px;border-radius:50%;border:1px solid #f2d675;background:#1f2430;'
+           'color:#f2d675;font:700 22px/1 sans-serif;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.45);'
+           'opacity:0;visibility:hidden;transform:translateY(10px);transition:opacity .2s,transform .2s,visibility .2s}'
+           '#ffTopBtn.show{opacity:.92;visibility:visible;transform:none}'
+           '#ffTopBtn:hover{opacity:1;background:#f2d675;color:#1f2430}'
+           '@media print{#ffTopBtn{display:none}}</style>'
+           '<button type="button" id="ffTopBtn" title="Back to top" aria-label="Back to top">&#8593;</button>'
+           '<script>(function(){var b=document.getElementById("ffTopBtn");if(!b)return;'
+           'function lift(){var h=0;document.querySelectorAll(".bulkbar").forEach(function(x){'
+           'var r=x.getBoundingClientRect(),c=getComputedStyle(x);'
+           'if(r.height>0&&c.display!=="none"&&c.visibility!=="hidden"&&c.position==="fixed"){h=Math.max(h,window.innerHeight-r.top);}});'
+           'b.style.bottom=h?(h+12)+"px":"";}'
+           'function f(){b.classList.toggle("show",(window.pageYOffset||document.documentElement.scrollTop)>400);lift();}'
+           'window.addEventListener("scroll",f,{passive:true});window.addEventListener("resize",f);setInterval(lift,800);f();'
+           'b.addEventListener("click",function(){window.scrollTo({top:0,behavior:"smooth"});});})();</script>')
+
+
+@app.after_request
+def back_to_top_button(resp):
+    """Floating 'Back to top' button on every HTML page (runs before gzip_response, which is added earlier)."""
+    try:
+        if (not resp.direct_passthrough and resp.status_code == 200
+                and (resp.mimetype or "") == "text/html" and not resp.headers.get("Content-Encoding")):
+            html = resp.get_data(as_text=True)
+            i = html.rfind("</body>")
+            if i >= 0 and 'id="ffTopBtn"' not in html:
+                resp.set_data(html[:i] + TOP_BTN + html[i:])
+    except Exception as ex:                          # never breaks a page
+        print(f"[TOP-BUTTON] not added: {ex}", flush=True)
+    return resp
+
+
 # ============================================================ SECTION 2: RUN 2 scheduler (one shop a day, inside this website)
 # Time / order / round length are set in daily_update.py (RUN2_TIME, RUN2_ORDER, RUN2_ROUND_DAYS).
 # RUN 2 (full lists of Samawa, Ounass, V Perfumes, Amberiya, Al Injaz, Niche Gallerie) runs INSIDE this website:
