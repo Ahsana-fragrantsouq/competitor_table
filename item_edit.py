@@ -549,11 +549,18 @@ def save_edit(conn, fid, fields, user, opts=None):
     # product name ALWAYS rebuilt in today's format (= Shopify title): when its parts changed OR the saved name
     # is in an old format (e.g. '100 ml men EDT') -> a plain Save also fixes old names
     import item_create                                # (loaded here: item_create imports item_master)
-    cur.execute(f"SELECT product_name, {', '.join(NAME_COLS)} FROM item_master WHERE fi_record_id = %s", (fid,))
+    cur.execute(f"SELECT product_name, {', '.join(NAME_COLS)}, edited_fields FROM item_master WHERE fi_record_id = %s",
+                (fid,))
     cur_row = cur.fetchone()
     parts = {c: (new[c] if c in new else cur_row[1 + i]) for i, c in enumerate(NAME_COLS)}
     name = item_create.product_name({c: str(v).strip() for c, v in parts.items() if v}) or None
-    if name and name != cur_row[0]:
+    # PRODUCTION (2026-12-25, same as the test site, user chose "Shopify title stays"): a title changed in Shopify
+    # (shopify_products_in.py marks it 'shopify' in edited_fields) is kept until a name part is changed here
+    shopify_title = ((cur_row[-1] or {}).get("product_name") == "shopify"
+                     and not any(c in changed for c in NAME_COLS))
+    if shopify_title and name and name != cur_row[0]:
+        log(f"[ITEM-EDIT] {fid}: product name {cur_row[0]!r} kept (title from Shopify, no name part changed)")
+    if name and name != cur_row[0] and not shopify_title:
         new["product_name"] = name
         changed.append("product_name")
         log(f"[ITEM-EDIT] {fid}: product name {cur_row[0]!r} -> {name!r}")
