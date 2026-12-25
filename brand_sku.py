@@ -328,6 +328,180 @@ def brand_sku_create():
     return jsonify({"ok": True, **row})
 
 
+# ============================================================ SECTION 4b: change a brand's SKU prefix (super admin)
+# 2026-12-25 (made on the test site first, user: "add SKU prefix and edit option for sku prefix only for superadmin. if a brand ABC has
+# 3 products ABC001,ABC002,ABC003 then if superadmin changes to XYZ then only change that ABC so those products change
+# like XYZ001,XYZ002,XYZ003"). Item Master -> Brands -> pencil next to the prefix (super admins only):
+#   - only that brand's products whose SKU is OLD prefix + digits change (ABC1001 -> XYZ1001); the digits stay
+#   - saved in: Item Master (= core.products), Competitor table (sku + French inventory code), brand_sku, core.brands
+#   - then, in the background, the same new SKU is written on the Shopify variant (connected store)
+#   - not changed: old order lines (what was sold, as it was sold) and Change history
+#   - the new prefix: 3-4 capital letters (the rule of the new Brands table), not used by another brand, and no
+#     product already has a SKU starting with it. Next SKU number stays the same.
+PREFIX_RE = re.compile(r"^[A-Z]{3,4}$")
+_rename = {"running": False}                      # Shopify part of the last prefix change (GET /brand-sku/prefix/status)
+
+
+def _brand_row(cur, brand):
+    """(brand_sku name, prefix) of the brand shown on the Brands page, or (None, None). Same lookup as get_map()."""
+    m = get_map(cur)
+    info = m.get((brand or "").lower()) or m.get(_key(brand))
+    if not info or not (info[0] or "").strip():
+        return None, None
+    return (info[2] or brand), info[0].strip().upper()
+
+
+def prefix_change(conn, brand, new_prefix, user, save=False):
+    """Change one brand's SKU prefix. save=False = only say what WOULD change. Returns (result dict, None) or
+    (None, reason). result: brand, old, new, count, examples [(old sku, new sku)], shopify [(fid, old, new, shopify_id)]."""
+    new = (new_prefix or "").strip().upper()
+    if not PREFIX_RE.match(new):
+        return None, "New SKU prefix: 3 or 4 capital letters (e.g. XYZ)"
+    ensure_table(conn)
+    cur = conn.cursor()
+    if save:                                      # two changes at the same moment -> the 2nd waits for the 1st
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('brand_sku_create'))")
+    bs_name, old = _brand_row(cur, brand)
+    if not old:
+        return None, f"Brand '{brand}' has no SKU prefix yet"
+    if old == new:
+        return None, f"The SKU prefix is already {old}"
+    names = list({_key(brand), _key(bs_name)})    # the brand as shown + as written in brand_sku
+    # 1. the new prefix must be free
+    cur.execute("SELECT brand FROM brand_sku WHERE UPPER(TRIM(sku_prefix)) = %s "
+                "AND LOWER(REGEXP_REPLACE(TRIM(brand), '\\s+', ' ', 'g')) <> ALL(%s) LIMIT 1", (new, names))
+    row = cur.fetchone()
+    if row:
+        return None, f"SKU prefix {new} already belongs to brand '{row[0]}'"
+    cur.execute("SELECT to_regclass('core.brands') IS NOT NULL")
+    has_core = cur.fetchone()[0]
+    if has_core:
+        cur.execute("SELECT name FROM core.brands WHERE sku_prefix = %s "
+                    "AND LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) <> ALL(%s) LIMIT 1", (new, names))
+        row = cur.fetchone()
+        if row:
+            return None, f"SKU prefix {new} already belongs to brand '{row[0]}'"
+    pat_new, pat_old = f"^{new}[0-9]+$", f"^{old}[0-9]+$"
+    for t in ("item_master", "competitor_table"):
+        cur.execute(f"SELECT sku FROM {t} WHERE UPPER(TRIM(sku)) ~ %s LIMIT 1", (pat_new,))
+        row = cur.fetchone()
+        if row:
+            return None, f"SKU prefix {new} is already used by products (e.g. {row[0]})"
+    # 2. this brand's products with SKU = old prefix + digits
+    same_brand = "LOWER(REGEXP_REPLACE(TRIM(COALESCE(brand, '')), '\\s+', ' ', 'g')) = ANY(%s)"
+    cur.execute(f"SELECT fi_record_id, UPPER(TRIM(sku)), shopify_id FROM item_master "
+                f"WHERE {same_brand} AND UPPER(TRIM(sku)) ~ %s ORDER BY 2" + (" FOR UPDATE" if save else ""),
+                (names, pat_old))
+    items = [(fid, sku, new + sku[len(old):], sid) for fid, sku, sid in cur.fetchall()]
+    fids = [i[0] for i in items]
+    cur.execute(f"SELECT fi_record_id, UPPER(TRIM(sku)) FROM competitor_table "
+                f"WHERE UPPER(TRIM(sku)) ~ %s AND ({same_brand} OR fi_record_id = ANY(%s))", (pat_old, names, fids))
+    ct = [(fid, sku, new + sku[len(old):]) for fid, sku in cur.fetchall()]
+    res = {"brand": bs_name, "old": old, "new": new, "count": len(items), "competitor_rows": len(ct),
+           "examples": [(i[1], i[2]) for i in items[:5]],
+           "shopify": [(i[0], i[1], i[2], (str(i[3]).strip() if i[3] else "")) for i in items]}
+    if not save:
+        conn.rollback()
+        return res, None
+    # 3. save everything in ONE go (all or nothing)
+    import audit
+    for fid, sku, nsku, _ in items:               # the view's trigger writes core.products
+        cur.execute("UPDATE item_master SET sku = %s WHERE fi_record_id = %s", (nsku, fid))
+    for fid, sku, nsku in ct:
+        cur.execute("""UPDATE competitor_table SET sku = %s,
+                           french_inventory_code = CASE WHEN UPPER(COALESCE(french_inventory_code, '')) LIKE %s
+                               THEN %s || SUBSTRING(french_inventory_code FROM %s) ELSE french_inventory_code END,
+                           updated_at = NOW()
+                       WHERE fi_record_id = %s AND UPPER(TRIM(sku)) = %s""",
+                    (nsku, sku + "%", nsku, len(sku) + 1, fid, sku))
+    cur.execute("UPDATE brand_sku SET sku_prefix = %s, updated_at = NOW() "
+                "WHERE LOWER(REGEXP_REPLACE(TRIM(brand), '\\s+', ' ', 'g')) = ANY(%s)", (new, names))
+    if has_core:
+        cur.execute("UPDATE core.brands SET sku_prefix = %s, updated_by = %s, updated_at = NOW() "
+                    "WHERE LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = ANY(%s)", (new, user, names))
+    audit.write(cur, "brand_sku", bs_name, {"sku_prefix": old}, {"sku_prefix": new}, by=user)
+    audit.write_many(cur, "item_master", [(fid, {"sku": sku}, {"sku": nsku}) for fid, sku, nsku, _ in items], by=user)
+    conn.commit()
+    log(f"[BRAND-SKU] {user} changed the SKU prefix of '{bs_name}' {old} -> {new}: {len(items)} Item Master products, "
+        f"{len(ct)} Competitor table rows")
+    return res, None
+
+
+def _shopify_rename(job, user):
+    """Background: the new SKU on each Shopify variant (product found by shopify_id, else by the OLD SKU)."""
+    import item_edit
+    import shopify_create as sc
+    st = _rename
+    try:
+        if not (sc.SHOP and sc.TOKEN):
+            st["error"] = "SHOPIFY_SHOP / SHOPIFY_API_TOKEN not set -> Shopify SKUs not changed"
+            return
+        for fid, old_sku, new_sku, sid in job:
+            try:
+                found = item_edit._find_in_shopify(sc, old_sku, sid)
+                if not found:
+                    found = item_edit._find_in_shopify(sc, new_sku, "")       # already changed (e.g. 2nd try)
+                    if found:
+                        st["done"] += 1
+                        continue
+                    st["not_found"].append(old_sku)
+                    continue
+                r = sc.shopify_rest("PUT", f"variants/{found[1]}.json", {"variant": {"id": found[1], "sku": new_sku}})
+                if r.ok:
+                    st["done"] += 1
+                else:
+                    st["failed"].append(f"{old_sku}: HTTP {r.status_code} {r.text[:80]}")
+            except Exception as ex:
+                st["failed"].append(f"{old_sku}: {str(ex)[:80]}")
+            time.sleep(0.6)                                                   # Shopify: 2 calls a second
+    finally:
+        st["running"] = False
+        st["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        log(f"[BRAND-SKU] Shopify SKUs {st.get('old')} -> {st.get('new')}: {st['done']} changed, "
+            f"{len(st['not_found'])} not in Shopify, {len(st['failed'])} failed")
+
+
+@brand_sku_bp.post("/brand-sku/prefix")
+def brand_sku_prefix():
+    """Item Master -> Brands -> pencil (super admins). Body: {brand, sku_prefix, save}. save false = preview only."""
+    from auth import is_super_admin
+    if not is_super_admin():
+        log(f"[BRAND-SKU] Prefix change refused: {g.get('user')} is not a super admin")
+        return jsonify({"ok": False, "error": "Only a super admin can change an SKU prefix."}), 403
+    body = request.get_json(silent=True) or {}
+    save = bool(body.get("save"))
+    if save and _rename.get("running"):
+        return jsonify({"ok": False, "error": "The last prefix change is still being sent to Shopify - "
+                                              "try again in a few minutes."}), 409
+    conn = _hooks["connect"]()
+    try:
+        res, err = prefix_change(conn, body.get("brand"), body.get("sku_prefix"), g.get("user"), save)
+    except Exception as ex:
+        conn.rollback()
+        log(f"[BRAND-SKU] Prefix change ERROR: {ex}")
+        return jsonify({"ok": False, "error": str(ex)[:200]}), 500
+    finally:
+        conn.close()
+    if err:
+        return jsonify({"ok": False, "error": err}), 409
+    job = res.pop("shopify")
+    if save and job:
+        import threading
+        _rename.clear()
+        _rename.update(running=True, brand=res["brand"], old=res["old"], new=res["new"], total=len(job), done=0,
+                       not_found=[], failed=[], started=time.strftime("%Y-%m-%d %H:%M:%S"), by=g.get("user"))
+        threading.Thread(target=_shopify_rename, args=(job, g.get("user")), daemon=True).start()
+    return jsonify({"ok": True, "saved": save, **res})
+
+
+@brand_sku_bp.get("/brand-sku/prefix/status")
+def brand_sku_prefix_status():
+    """Shopify part of the last SKU prefix change."""
+    if not can("items.view"):
+        return jsonify({"error": "Your role does not allow this."}), 403
+    return jsonify(_rename)
+
+
 # ============================================================ SECTION 5: hooks (called once from app.py)
 def init(connect, read_airtable, brands_table, brands_name_field, run_secret=""):
     """connect() -> Postgres connection; read_airtable(table, params) -> Airtable records (app.at_list)."""

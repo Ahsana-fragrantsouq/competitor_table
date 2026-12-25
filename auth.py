@@ -565,6 +565,14 @@ def current_role(username, mark=None):
     return row["role"], row["perms"]
 
 
+def is_super_admin():
+    """True for a super admin (role main_admin). 2026-12-25, user: "edit option for sku prefix only for superadmin"."""
+    try:
+        return g.get("role") == "main_admin" and bool(g.get("user"))
+    except RuntimeError:                                   # outside a web request
+        return False
+
+
 def is_admin():
     """True for users who may manage users (role Admin / Main admin). Other buttons check their own permission
     with can(...)."""
@@ -596,6 +604,7 @@ def init_auth(app):
     """Turn on the login check for every request."""
     app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     app.jinja_env.globals["can"] = can                       # pages: {% if can('items.edit') %} (role management)
+    app.jinja_env.globals["is_super_admin"] = is_super_admin  # pages: {% if is_super_admin() %} (2026-12-25)
     if not os.environ.get("SECRET_KEY"):
         auth_log("[AUTH] SECRET_KEY not set -> everyone has to log in again after each deploy")
     import_env_users()                                        # one-time move of old Render USERS
