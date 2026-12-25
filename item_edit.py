@@ -177,6 +177,10 @@ def rename_option(conn, col, old, new, user):
                         "WHERE field = %s AND LOWER(value) = LOWER(%s)", (new, col, old))
             cur.execute("INSERT INTO core.option_values (field, value, added_by) VALUES (%s, %s, %s) "
                         "ON CONFLICT DO NOTHING", (col, new, user))
+    # QA FIX L2 (2026-12-25, user: "fix l2"): the rename itself is in Change history too (who, when, old -> new),
+    # not only each product it changed. Record id = the list, e.g. "Size list" (/history?record=Size%20list).
+    import audit
+    audit.write(cur, "item_options", f"{EDIT_LABELS.get(col, col)} list", {"option": old}, {"option": new}, by=user)
     conn.commit()
     log(f"[ITEM-OPTION] {user}: {col} {old!r} -> {new!r} in the list")
     # 2. every product that has it (same as Edit -> Save of each product)
@@ -217,6 +221,8 @@ def delete_option(conn, col, value, user):
     if _v2_options(cur):                                   # hidden there (kept with its synonyms, can come back)
         cur.execute("UPDATE core.option_values SET active = FALSE WHERE field = %s AND LOWER(value) = LOWER(%s)",
                     (col, value))
+    import audit                                           # QA FIX L2: the delete is in Change history too
+    audit.write(cur, "item_options", f"{EDIT_LABELS.get(col, col)} list", {"option": value}, None, by=user)
     conn.commit()
     log(f"[ITEM-OPTION] {user}: {col} {value!r} deleted from the list")
     return None

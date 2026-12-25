@@ -62,6 +62,7 @@ TABLE_LABELS = {
     "bundles": "Bundle", "app_settings": "Setting",
     "brand_discount": "Brand rate", "brand_automation": "Automatic brand", "app_users": "User", "ops.users": "User", "ops.roles": "Role",
     "brand_sku": "Brand SKU", "sales.orders": "Order", "crm.customers": "Customer",
+    "item_options": "Pick-list option",      # QA FIX L2 (2026-12-25): rename / delete of an Item Master pick-list option
 }
 
 
