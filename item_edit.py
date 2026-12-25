@@ -15,6 +15,7 @@ Check an edit:  python sql.py "SELECT sku, brand, barcode, edited_fields FROM it
 Where things are (change them here):
   SECTION 1  settings      -> EDIT_COLS (editable columns, label, kind), CT_SYNC (also written to competitor_table)
   SECTION 2  pick lists    -> load_options() (item_master page calls it), table item_options
+  SECTION 2b rename / delete an option (pencil / cross in the pick list, 2026-12-25) -> rename_option(), delete_option()
   SECTION 3  card parts    -> EDIT_CSS, EDIT_BTN (button), EDIT_FORM (the boxes), EDIT_JS (pick list + Save -> POST)
   SECTION 4  save          -> save_edit()   (route POST /item-master/edit is in item_master.py)
   SECTION 5  Update in shopify -> shopify_update(): Shopify Admin API directly (same env as shopify_create.py)
@@ -120,6 +121,107 @@ def load_options(cur):
     return out
 
 
+# ============================================================ SECTION 2b: rename / delete an option (2026-12-25)
+# User: "need options to edit the selections in item master ... already added needs editing like capitalize and all.
+# saves that in database and everywhere ... also need delete option to remove unwanted for those are able to remove".
+# In the pick list (Product type / Type / Category / Size) every option has a pencil (Rename, permission items.edit)
+# and a cross (Delete, permission items.delete):
+#   Rename -> the option in the list (item_options + core.option_values) AND every product that has it (same as an
+#             Edit -> Save of that product: product name rebuilt, Competitor table card, change history); then Shopify
+#             titles of those products are updated in the background (item_master.py). Renaming to an option that is
+#             already in the list joins the two (the old name is kept as a synonym in core.option_values).
+#   Delete -> only an option that NO product has (user is not sure yet what Delete should do to products that have it).
+#   New options typed in "Add option" get capitals (niceCase in EDIT_JS); Rename suggests the same.
+def option_usage(cur, col, value):
+    """How many products have this option (capitals ignored)."""
+    cur.execute(f"SELECT COUNT(*) FROM item_master WHERE LOWER(TRIM({col})) = LOWER(%s)", (value.strip(),))
+    row = cur.fetchone()
+    return list(row.values())[0] if isinstance(row, dict) else row[0]
+
+
+def _v2_options(cur):
+    cur.execute("SELECT to_regclass('core.option_values') IS NOT NULL")
+    return cur.fetchone()[0]
+
+
+def rename_option(conn, col, old, new, user):
+    """Rename one option everywhere. Returns ({product id: changed columns}, error or None)."""
+    if col not in ADD_COLS:
+        return {}, "this list cannot be changed here"
+    old, new = " ".join((old or "").split()), " ".join((new or "").split())
+    if not old or not new:
+        return {}, "empty option name"
+    if old == new:
+        return {}, "the name did not change"
+    cur = conn.cursor()
+    opts = load_options(cur)
+    if old.lower() not in {o.lower() for o in opts[col]}:
+        return {}, f"'{old}' is not in the list any more (reload the page)"
+    # 1. the list itself
+    cur.execute("DELETE FROM item_options WHERE field = %s AND LOWER(value) = LOWER(%s)", (col, old))
+    cur.execute("DELETE FROM item_options WHERE field = %s AND LOWER(value) = LOWER(%s)", (col, new))
+    cur.execute("INSERT INTO item_options (field, value, added_by) VALUES (%s, %s, %s)", (col, new, user))
+    if _v2_options(cur):                                   # new database list (photo extractor reads it too)
+        cur.execute("SELECT 1 FROM core.option_values WHERE field = %s AND LOWER(value) = LOWER(%s)", (col, new))
+        if cur.fetchone() and old.lower() != new.lower():  # joined with an option that is already there
+            cur.execute("""UPDATE core.option_values n
+                           SET synonyms = ARRAY(SELECT DISTINCT s FROM unnest(n.synonyms || o.synonyms || ARRAY[o.value]) s)
+                           FROM core.option_values o
+                           WHERE n.field = %s AND LOWER(n.value) = LOWER(%s) AND o.field = n.field
+                             AND LOWER(o.value) = LOWER(%s)""", (col, new, old))
+            cur.execute("DELETE FROM core.option_values WHERE field = %s AND LOWER(value) = LOWER(%s)", (col, old))
+            cur.execute("UPDATE core.option_values SET active = TRUE WHERE field = %s AND LOWER(value) = LOWER(%s)",
+                        (col, new))
+        else:
+            cur.execute("UPDATE core.option_values SET value = %s, active = TRUE "
+                        "WHERE field = %s AND LOWER(value) = LOWER(%s)", (new, col, old))
+            cur.execute("INSERT INTO core.option_values (field, value, added_by) VALUES (%s, %s, %s) "
+                        "ON CONFLICT DO NOTHING", (col, new, user))
+    conn.commit()
+    log(f"[ITEM-OPTION] {user}: {col} {old!r} -> {new!r} in the list")
+    # 2. every product that has it (same as Edit -> Save of each product)
+    import audit
+    cur.execute(f"SELECT fi_record_id FROM item_master WHERE LOWER(TRIM({col})) = LOWER(%s)", (old,))
+    fids = [r[0] for r in cur.fetchall()]
+    opts[col] = [o for o in opts[col] if o.lower() != old.lower()] + [new]   # save_edit: not a "new option"
+    done = {}
+    for fid in fids:
+        acur = conn.cursor()
+        ch_im = audit.track(acur, "item_master", "fi_record_id", fid)
+        ch_ct = audit.track(acur, "competitor_table", "fi_record_id", fid)
+        changed, _, err = save_edit(conn, fid, {col: new}, user, opts=opts)
+        if err:
+            conn.rollback()
+            log(f"[ITEM-OPTION] {fid}: NOT renamed: {err}")
+            continue
+        ch_im.done()
+        ch_ct.done()
+        conn.commit()
+        if changed:
+            done[fid] = changed
+    log(f"[ITEM-OPTION] {col} {old!r} -> {new!r}: {len(done)} of {len(fids)} products changed")
+    return done, None
+
+
+def delete_option(conn, col, value, user):
+    """Delete one option from the list, only when no product has it. Returns error or None."""
+    if col not in ADD_COLS:
+        return "this list cannot be changed here"
+    value = " ".join((value or "").split())
+    cur = conn.cursor()
+    n = option_usage(cur, col, value)
+    if n:
+        return (f"'{value}' is used by {n} product{'s' if n != 1 else ''}. Rename it, or change "
+                f"{'those products' if n != 1 else 'that product'} first.")
+    cur.execute("DELETE FROM item_options WHERE field = %s AND LOWER(value) = LOWER(%s)", (col, value))
+    if _v2_options(cur):                                   # hidden there (kept with its synonyms, can come back)
+        cur.execute("UPDATE core.option_values SET active = FALSE WHERE field = %s AND LOWER(value) = LOWER(%s)",
+                    (col, value))
+    conn.commit()
+    log(f"[ITEM-OPTION] {user}: {col} {value!r} deleted from the list")
+    return None
+
+
 # ============================================================ SECTION 3: card parts (item_master.py puts them in)
 EDIT_CSS = """ /* Edit (admins only, item_edit.py) */
  .edit-btn{background:transparent;color:#f2d675;border:1px solid #f2d675;border-radius:10px;padding:7px 14px;
@@ -145,6 +247,11 @@ EDIT_CSS = """ /* Edit (admins only, item_edit.py) */
  .pick-opt.clear span{background:none;color:#888;padding:2px 0}
  .pick-opt.add span{background:#f6c344}
  .pick-none{padding:8px 10px;color:#888;font-size:14px}
+ /* Rename / Delete an option (2026-12-25) */
+ .pick-opt{display:flex;align-items:center;gap:6px}
+ .pick-tool{margin-left:auto;border:0;background:none;color:#777;cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}
+ .pick-tool+.pick-tool{margin-left:0}
+ .pick-tool:hover{background:#dde3f0;color:#1c1b19} .pick-tool.del:hover{background:#f6d5cd;color:#b3412a}
  .editbtns{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:10px;flex-wrap:wrap}
  .editbtns .save{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:8px 18px;font-weight:600;cursor:pointer}
  .editbtns .cancel{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:8px 14px;cursor:pointer}
@@ -215,7 +322,9 @@ EDIT_FORM = """{% if can('items.edit') %}
   {% endif %}"""
 
 # the pick lists, ONCE per page (not per card): ITEM_OPTS = {column: [values]}
-EDIT_OPTS = """{% if can('items.edit') %}<script>var ITEM_OPTS = {{ edit_opts|tojson }};</script>{% endif %}"""
+EDIT_OPTS = """{% if can('items.edit') %}<script>var ITEM_OPTS = {{ edit_opts|tojson }};
+var ITEM_OPT_CAN = {edit: {{ can('items.edit')|tojson }}, del: {{ can('items.delete')|tojson }}};</script>{% endif %}"""
+OPTION_URL = "/item-master/option"          # GET = how many products have it, POST = rename / delete (item_master.py)
 
 EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
   function pickShow(p) {                              // button text = the chosen value (or "Select ...")
@@ -239,11 +348,23 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
       if (isNew && ITEM_OPTS[col].indexOf(v) < 0) { ITEM_OPTS[col].push(v); ITEM_OPTS[col].sort(); }  // in the list now
       console.log("[ITEM-EDIT] " + col + " = " + JSON.stringify(v) + (isNew ? " (new option, saved on Save)" : ""));
     }
+    function tool(d, txt, cls, tip, fn) {               // pencil / cross next to an option (2026-12-25)
+      var b = document.createElement("button"); b.type = "button"; b.className = "pick-tool " + cls;
+      b.textContent = txt; b.title = tip;
+      b.onmousedown = function (e) { e.preventDefault(); e.stopPropagation(); pickClose(); fn(); };
+      d.appendChild(b);
+    }
     function row(text, cls, v, isNew) {
       var d = document.createElement("div"); d.className = "pick-opt " + cls;
       if (cls === "add") d.appendChild(document.createTextNode("Add option: "));
       var s = document.createElement("span"); s.textContent = text; d.appendChild(s);
       d.onmousedown = function (e) { e.preventDefault(); choose(v, isNew); };
+      if (canAdd && v && !isNew) {
+        if (ITEM_OPT_CAN.edit) tool(d, "\\u270E", "", "Rename (also in every product that has it)",
+                                    function () { optRename(col, v); });
+        if (ITEM_OPT_CAN.del) tool(d, "\\u2715", "del", "Delete (only when no product has it)",
+                                   function () { optDelete(col, v); });
+      }
       list.appendChild(d);
     }
     function draw() {
@@ -253,7 +374,7 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
       var opts = (ITEM_OPTS[col] || []).filter(function (o) { return o.toLowerCase().indexOf(lt) >= 0; });
       opts.slice(0, 300).forEach(function (o) { row(o, o === cur ? "on" : "", o, false); });
       var exact = (ITEM_OPTS[col] || []).some(function (o) { return o.toLowerCase() === lt; });
-      if (t && canAdd && !exact) row(t, "add", t, true);
+      if (t && canAdd && !exact) row(niceCase(col, t), "add", niceCase(col, t), true);
       if (!list.children.length) {
         var n = document.createElement("div"); n.className = "pick-none";
         n.textContent = canAdd ? "No options" : "No brand found (brands cannot be added here)"; list.appendChild(n);
@@ -266,6 +387,57 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
     };
     q.onblur = function () { setTimeout(pickClose, 150); };
     draw(); q.focus();
+  }
+  // ---- Rename / Delete an option of a pick list (2026-12-25, item_edit.py SECTION 2b) ----
+  function niceCase(col, v) {                         // user: "every words starting should be capitalize"
+    v = v.trim().replace(/\\s+/g, " ");
+    if (col === "size") return v;                     // "100 ml" stays as typed
+    return v.replace(/(^| )(\\S)/g, function (m, sp, c) { return sp + c.toUpperCase(); });   // EDP stays EDP
+  }
+  async function optCall(method, body, qs) {
+    var r = await fetch("@@OPTION_URL@@" + (qs || ""), method === "GET" ? {} :
+                        {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+    if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+    return d;
+  }
+  async function optRename(col, old) {
+    var name = col.replace("_", " ");
+    var nv = prompt("Rename this " + name + " option:\\n" + old, niceCase(col, old));
+    if (nv === null) return;
+    nv = nv.trim().replace(/\\s+/g, " ");
+    if (!nv || nv === old) return;
+    try {
+      var n = (await optCall("GET", null, "?field=" + encodeURIComponent(col) + "&value=" + encodeURIComponent(old))).count;
+      var join = (ITEM_OPTS[col] || []).some(function (o) { return o !== old && o.toLowerCase() === nv.toLowerCase(); });
+      if (!confirm("Rename " + name + "\\n\\n" + old + "  ->  " + nv + "\\n\\n" +
+                   (join ? nv + " is already in the list: the two become one.\\n" : "") +
+                   n + " product" + (n === 1 ? "" : "s") + " will get the new name (product names rebuilt, " +
+                   "Shopify titles updated in the background).\\n\\nThe page reloads after it: unsaved changes in an open Edit box are lost.")) return;
+      var d = await optCall("POST", {action: "rename", field: col, old: old, "new": nv});
+      console.log("[ITEM-OPTION] " + col + " " + old + " -> " + nv + ": " + d.message);
+      alert(d.message);
+      location.reload();
+    } catch (e) {
+      alert("Not renamed: " + e.message);
+      console.log("[ITEM-OPTION] rename ERROR " + e.message);
+    }
+  }
+  async function optDelete(col, v) {
+    if (!confirm("Delete this " + col.replace("_", " ") + " option from the list?\\n\\n" + v +
+                 "\\n\\n(Only possible when no product has it.)")) return;
+    try {
+      await optCall("POST", {action: "delete", field: col, value: v});
+      ITEM_OPTS[col] = (ITEM_OPTS[col] || []).filter(function (o) { return o !== v; });
+      document.querySelectorAll('.pick[data-col="' + col + '"] input[type=hidden]').forEach(function (h) {
+        if (h.value === v) { h.value = ""; pickShow(h.parentNode); }     // (cannot happen: nobody has it)
+      });
+      console.log("[ITEM-OPTION] " + col + " " + v + " deleted");
+      alert(v + " deleted from the list.");
+    } catch (e) {
+      alert("Not deleted: " + e.message);
+      console.log("[ITEM-OPTION] delete ERROR " + e.message);
+    }
   }
   function editOpen(fi) {
     var f = document.getElementById("edit-" + fi);
@@ -334,12 +506,13 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
       btn.disabled = false; btn.textContent = "Delete";
     }
   }
-""".replace("@@SAVE_URL@@", SAVE_URL).replace("@@DELETE_URL@@", "/item-master/delete")
+""".replace("@@SAVE_URL@@", SAVE_URL).replace("@@DELETE_URL@@", "/item-master/delete").replace("@@OPTION_URL@@", OPTION_URL)
 
 
 # ============================================================ SECTION 4: save
-def save_edit(conn, fid, fields, user):
+def save_edit(conn, fid, fields, user, opts=None):
     """Save the admin's changes. Returns (changed column list, new options list, error text or None).
+    opts = pick lists already loaded (rename_option: many products in a row), else loaded here.
     Only EDITABLE columns are used (product_name / sku / anything else sent is ignored).
     Brand must be one of the brands we have; a new Product type / Type / Category / Size goes into item_options."""
     new = {}
@@ -377,7 +550,7 @@ def save_edit(conn, fid, fields, user):
     if not changed:
         log(f"[ITEM-EDIT] {fid}: nothing changed")
         return [], [], None
-    opts = load_options(cur)
+    opts = opts or load_options(cur)
     if "brand" in changed and new["brand"] and new["brand"].lower() not in {b.lower() for b in opts["brand"]}:
         log(f"[ITEM-EDIT] {fid}: refused - brand {new['brand']!r} is not in the brand list")
         return [], [], f"brand '{new['brand']}' is not in the brand list"
