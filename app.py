@@ -349,6 +349,12 @@ app.register_blueprint(shopify_in.shopify_in_bp)
 import auth as _auth_module
 _auth_module.OPEN_PATHS.update(extractor.OPEN_PATHS)   # 'Install app' files: the phone fetches them without the login cookie
 _auth_module.OPEN_PATHS.add("/shopify-in/webhook")     # Shopify cannot log in: its own signature is checked (shopify_in.py)
+# PRODUCTION (2026-12-25, user: "push shopify product sync to production (Shopify product changes should arrive within
+# 1-2 minutes)"): product changes in the live store come into Item Master + the Competitor table (shopify_products_in.py;
+# read only on Shopify). Starts only when Render env SHOPIFY_PRODUCTS_IN=on is set.
+import shopify_products_in
+app.register_blueprint(shopify_products_in.shopify_products_in_bp)
+_auth_module.OPEN_PATHS.add(shopify_products_in.WEBHOOK_PATH)   # Shopify cannot log in: its signature is checked
 if price_check_bp is not None:
     app.register_blueprint(price_check_bp)
     print("[PC] Daily price check routes registered: /price-check/run, /price-check/status", flush=True)
@@ -4173,6 +4179,7 @@ customers.init(connect=pg_conn)                                # CRM -> Customer
 crm_new.init(connect=pg_conn)                                  # CRM -> Create new order / customer (crm_new.py)
 whatsapp.init(connect=pg_conn)                                 # CRM -> WhatsApp messages page (whatsapp.py)
 shopify_in.init(connect=pg_conn)                               # Website orders / customers straight from Shopify (shopify_in.py)
+shopify_products_in.init(connect=pg_conn)                      # Product changes in Shopify -> Item Master (shopify_products_in.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
                    load_our_links=ct_load_our_links,
