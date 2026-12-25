@@ -829,6 +829,83 @@ def item_master_edit():
     return jsonify({"ok": True, "changed": changed, "new_options": added, "shopify": shopify, "airtable": airtable})
 
 
+# ============================================================ SECTION 7a: rename / delete a pick-list option (2026-12-25)
+# User: "need options to edit the selections in item master" (pencil / cross in the Edit pick lists, item_edit.py
+# SECTION 2b). Rename = items.edit, Delete = items.delete.
+def _after_option_rename(done, user):
+    """Background: products renamed -> Shopify title (only those whose product name changed) + Airtable (as Save)."""
+    conn = _hooks["connect"]()
+    bad = 0
+    try:
+        for fid, changed in done.items():
+            if "product_name" in changed:
+                sh = item_edit.shopify_update(conn, fid, ["product_name"])
+                if not sh.get("ok"):
+                    bad += 1
+                    log(f"[ITEM-OPTION] {fid}: Shopify title NOT updated: {sh.get('error')}")
+            try:
+                item_edit.airtable_update(conn, fid, changed, _hooks.get("write_airtable"), _hooks.get("find_brand"))
+            except Exception as ex:
+                log(f"[ITEM-AIRTABLE] {fid}: ERROR {ex}")
+    except Exception as ex:
+        log(f"[ITEM-OPTION] background ERROR {ex}")
+    finally:
+        conn.close()
+    log(f"[ITEM-OPTION] Shopify titles done for {user}: {len(done)} products, {bad} not updated")
+
+
+@item_master_bp.get(item_edit.OPTION_URL)
+def item_master_option_usage():
+    """How many products have this option (asked before Rename)."""
+    if not (can("items.edit") or can("items.delete")):
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
+    col, value = request.args.get("field", ""), request.args.get("value", "")
+    if col not in item_edit.RENAME_COLS or not value.strip():
+        return jsonify({"ok": False, "error": "unknown list"}), 400
+    conn = _hooks["connect"]()
+    try:
+        return jsonify({"ok": True, "count": item_edit.option_usage(conn.cursor(), col, value)})
+    finally:
+        conn.close()
+
+
+@item_master_bp.post(item_edit.OPTION_URL)
+def item_master_option_change():
+    """Rename (everywhere) or delete (only when unused) one option of Product type / Type / Size (not Category, 2026-12-25)."""
+    body = request.get_json(silent=True) or {}
+    action, col = body.get("action"), body.get("field") or ""
+    need = "items.edit" if action == "rename" else "items.delete" if action == "delete" else None
+    if not need:
+        return jsonify({"ok": False, "error": "unknown action"}), 400
+    if not can(need):
+        log(f"[ITEM-OPTION] Refused: {g.get('user')} has no {need}")
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
+    user = g.get("user")
+    conn = _hooks["connect"]()
+    try:
+        ensure_table(conn)
+        if action == "delete":
+            err = item_edit.delete_option(conn, col, body.get("value"), user)
+            if err:
+                return jsonify({"ok": False, "error": err}), 400
+            return jsonify({"ok": True})
+        done, err = item_edit.rename_option(conn, col, body.get("old"), body.get("new"), user)
+    except Exception as ex:
+        conn.rollback()
+        log(f"[ITEM-OPTION] ERROR {ex}")
+        return jsonify({"ok": False, "error": str(ex)[:200]}), 500
+    finally:
+        conn.close()
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
+    titles = sum(1 for c in done.values() if "product_name" in c)
+    if done:
+        threading.Thread(target=_after_option_rename, args=(done, user), daemon=True).start()
+    msg = f"Renamed. {len(done)} product{'s' if len(done) != 1 else ''} changed"
+    msg += f"; Shopify titles of {titles} being updated in the background." if titles else "."
+    return jsonify({"ok": True, "message": msg, "products": len(done)})
+
+
 # ============================================================ SECTION 7b: DELETE (2026-11-06, user's choice)
 # "add an option to delete from item master" -> item_master + (user, later the same day: "delete from competitor table
 # also") the Competitor table card. NOT Airtable, NOT Shopify.
