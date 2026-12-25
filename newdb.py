@@ -1089,6 +1089,17 @@ def sync_shop_lists_once():
         # 2026-12-01 (user: "yes fix it"): LOP / MOP / Skip automatic price follow the old table too
         state["lop_mop_skip_changed"] = mirror_rules(cur)
         state["price_settings_changed"] = mirror_price_settings(cur)   # discount rate, brand rates, automatic brands
+        # 2026-12-25 (user: "yes" to: join the N- orders by themselves): website orders that came straight from Shopify
+        # get their Airtable Order # here, without waiting for /newdb-orders/run. A problem with Airtable never stops
+        # the rest of this copy (savepoint).
+        cur.execute("SAVEPOINT join_orders")
+        try:
+            state["shopify_orders_joined"] = join_shopify_orders(cur)
+            cur.execute("RELEASE SAVEPOINT join_orders")
+        except Exception as ex:
+            cur.execute("ROLLBACK TO SAVEPOINT join_orders")
+            state["shopify_orders_joined"] = {"error": str(ex).strip()[:300]}
+            log(f"[NEWDB-SYNC] joining Shopify orders failed (will try again next time): {str(ex).strip()[:300]}")
         cur.execute("""INSERT INTO ops.run_state (run_code, state, updated_by) VALUES (%s, %s, 'newdb sync')
                        ON CONFLICT (run_code) DO UPDATE SET state = EXCLUDED.state, updated_by = EXCLUDED.updated_by,
                                                             updated_at = now()""",
@@ -3259,6 +3270,69 @@ def newdb_orders_test():
 def newdb_orders_run():
     """CRM step 1, saved (packing slips copied earlier are deleted from Cloudinary). Safe to repeat: rows updated, never doubled."""
     return start(save=True, kind="orders")
+
+
+def join_shopify_orders(cur):
+    """2026-12-25 (user: "yes" to: join the N- orders by themselves). A website order that came straight from Shopify
+    (shopify_in.py) gets a temporary number N-1, N-2 ... because Airtable's Order # is not known yet. Every 15 minutes
+    (the automatic copy, SECTION 3d) the waiting N- orders are looked up in Airtable "Orders" by their Shopify order id
+    (one Airtable read, only when some are waiting; Airtable is only READ). When Airtable has the order:
+    - the order gets Airtable's Order # and the Airtable link (the same join /newdb-orders/run makes);
+    - Shopify's amounts, statuses, customer and products stay; Airtable only fills what is empty (Shopify order no,
+      payment mode, courier, tracking, ship by).
+    Charges and payment references still come with the next /newdb-orders/run, as before."""
+    if not exists(cur, "sales.orders"):
+        return {"skipped": "orders not copied yet"}
+    cur.execute("""SELECT id, external_order_id FROM sales.orders
+                    WHERE channel_code = 'web_uae' AND airtable_id IS NULL AND raw ? 'shopify'
+                      AND order_number LIKE 'N-%%' AND external_order_id ~ '^[0-9]{6,20}$'
+                    ORDER BY id LIMIT 50""")
+    waiting = {e: i for i, e in cur.fetchall()}
+    if not waiting:
+        return {"waiting": 0, "joined": 0}
+    if not os.environ.get("AIRTABLE_TOKEN"):
+        return {"waiting": len(waiting), "joined": 0, "skipped": "AIRTABLE_TOKEN is not set"}
+    formula = "OR(" + ",".join(f"{{Order ID}}&''='{e}'" for e in waiting) + ")"   # digits only (checked above)
+    r = at_get(f"{AT_BASE_ID}/{AT_ORDERS}", {"filterByFormula": formula, "pageSize": 100})
+    if not r.ok:
+        raise RuntimeError(f"Airtable 'Orders' read error {r.status_code}: {r.text[:200]}")
+    gone = set()
+    if exists(cur, "ops.audit_log"):                              # removed with the Remove button: not brought back
+        cur.execute("""SELECT old_values->>'airtable_id' FROM ops.audit_log WHERE table_name = 'sales.orders'
+                          AND action = 'delete' AND old_values->>'airtable_id' IS NOT NULL""")
+        gone = {a for a, in cur.fetchall()}
+    joined, notes = [], []
+    for rec in r.json().get("records", []):
+        rid, f = rec["id"], rec.get("fields", {})
+        oid = waiting.get(text(f.get("Order ID")) or "")
+        number = text(f.get("Order #"))
+        if not oid or not number:
+            continue                                              # Airtable has no Order # yet: next time
+        if rid in gone:
+            notes.append(f"{number}: removed on the website before - not joined")
+            continue
+        cur.execute("SELECT order_number FROM sales.orders WHERE airtable_id = %s", (rid,))
+        other = cur.fetchone()
+        if other:
+            notes.append(f"{number}: already on order {other[0]} - not joined")
+            continue
+        cur.execute("""
+            UPDATE sales.orders SET airtable_id = %(rid)s, order_number = %(no)s,
+                   shopify_order_no = COALESCE(shopify_order_no, %(sno)s), payment_mode = COALESCE(payment_mode, %(pm)s),
+                   ship_by = COALESCE(ship_by, %(sb)s::date), courier = COALESCE(courier, %(co)s),
+                   tracking_number = COALESCE(tracking_number, %(tr)s),
+                   raw = COALESCE(raw, '{}'::jsonb) || jsonb_build_object('order', %(f)s::jsonb), updated_at = now()
+             WHERE id = %(id)s AND airtable_id IS NULL RETURNING order_number""",
+                    {"rid": rid, "no": number, "sno": text(first(f.get("Shopify order id"))),
+                     "pm": text(first(pick(f, ORDER_PAY_MODE))), "sb": at_date(f.get("Ship By")),
+                     "co": text(first(pick(f, ORDER_COURIER))), "tr": text(first(pick(f, ORDER_TRACKING))),
+                     "f": json.dumps({k: v for k, v in f.items() if k != "Order Packing Slip"}, default=str),
+                     "id": oid})
+        if cur.fetchone():
+            joined.append(number)
+    if joined:
+        log(f"[NEWDB-SYNC] Shopify orders joined with Airtable: {', '.join(joined)}")
+    return {"waiting": len(waiting), "joined": len(joined), "order_numbers": joined, "not_joined": notes}
 
 
 # ============================================================ SECTION 3n: CRM step 3 - Airtable Lead table -> crm.leads
