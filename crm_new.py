@@ -8,8 +8,11 @@ order total = products + shipping charge, the same as the Airtable copy).
 Saves ONLY into our database: sales.orders / order_lines / payments and crm.customers / customer_identities, and one
 row in the Change history. It does NOT create anything in Shopify or Airtable and does NOT change the stock.
 
-Order number: N-1, N-2 ... Airtable keeps counting its own numbers (2840 ...), so a plain number here would soon be
-used twice. Copying from Airtable again never changes an order or a customer made here (they have no Airtable id).
+Order number: PRODUCTION (2026-12-29, user: "is new orders in competitor system depending on airtable . no need of
+airtable" + "give order serial number for any order"): every new order (made here, WhatsApp or straight from Shopify)
+gets the NEXT PLAIN NUMBER after the highest one (2880 -> 2881 ...); Airtable no longer gives order numbers. Was: N-1,
+N-2 ... until Airtable's Order # was joined. Orders still called N-... get a plain number by themselves
+(number_waiting_orders, every 15 minutes in newdb.py).
 
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
@@ -465,15 +468,31 @@ def customer_totals(cur, cid):
 
 
 def next_order_number(cur):
-    """Next N-... number. Also used by the orders that come straight from Shopify (shopify_in.py, 2026-12-22)."""
+    """Next plain order number (highest number + 1, also counting removed orders, so a number is never used twice).
+    Also used by the orders that come straight from Shopify (shopify_in.py). 2026-12-29: was N-1, N-2 ..."""
     cur.execute("SELECT pg_advisory_xact_lock(hashtext('crm-new-order-number'))")      # one at a time = no number twice
-    cur.execute("""SELECT COALESCE(max(substr(no, 3)::int), 0) + 1 AS n
+    cur.execute("""SELECT COALESCE(max(no::bigint), 0) + 1 AS n
                      FROM (SELECT order_number AS no FROM sales.orders
                            UNION ALL SELECT old_values->>'order_number' FROM ops.audit_log      -- number of a removed order
                                       WHERE table_name = 'sales.orders' AND action = 'delete') x
-                    WHERE no ~ '^N-[0-9]{1,8}$'""")
+                    WHERE no ~ '^[0-9]{1,9}$'""")
     r = cur.fetchone()
-    return f"N-{r['n'] if isinstance(r, dict) else r[0]}"
+    return str(r["n"] if isinstance(r, dict) else r[0])
+
+
+def number_waiting_orders(cur):
+    """2026-12-29 (user: "no need of airtable"): orders still called N-... (made before this change, or a
+    Shopify order that waited for Airtable's Order #) get the next plain number, oldest first. Written in Change history.
+    Runs with the 15-minute automatic copy (newdb.py); nothing to do once no N- order is left."""
+    cur.execute("SELECT id, order_number FROM sales.orders WHERE order_number ~ '^N-[0-9]+$' ORDER BY id")
+    rows = [(r["id"], r["order_number"]) if isinstance(r, dict) else (r[0], r[1]) for r in cur.fetchall()]
+    done = []
+    for oid, old in rows:
+        new = next_order_number(cur)
+        cur.execute("UPDATE sales.orders SET order_number = %s, updated_at = now() WHERE id = %s", (new, oid))
+        audit.write(cur, "sales.orders", oid, {"order_number": old}, {"order_number": new}, by="automatic")
+        done.append(f"{old} -> {new}")
+    return {"renumbered": done} if done else {"renumbered": 0}
 
 
 def add_order(cur, b):
