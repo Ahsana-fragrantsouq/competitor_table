@@ -1089,17 +1089,20 @@ def sync_shop_lists_once():
         # 2026-12-01 (user: "yes fix it"): LOP / MOP / Skip automatic price follow the old table too
         state["lop_mop_skip_changed"] = mirror_rules(cur)
         state["price_settings_changed"] = mirror_price_settings(cur)   # discount rate, brand rates, automatic brands
-        # 2026-12-25 (user: "yes" to: join the N- orders by themselves): website orders that came straight from Shopify
-        # get their Airtable Order # here, without waiting for /newdb-orders/run. A problem with Airtable never stops
-        # the rest of this copy (savepoint).
-        cur.execute("SAVEPOINT join_orders")
+        # PRODUCTION (2026-12-29, user: "is new orders in competitor system depending on airtable . no need of airtable"):
+        # orders are no longer joined with Airtable "Orders" (join_shopify_orders is not called any more, no Airtable
+        # read). New orders get plain numbers (crm_new.next_order_number); any order still called N-... gets one here.
+        # A problem here never stops the rest of this copy (savepoint).
+        cur.execute("SAVEPOINT number_orders")
         try:
-            state["shopify_orders_joined"] = join_shopify_orders(cur)
-            cur.execute("RELEASE SAVEPOINT join_orders")
+            if exists(cur, "sales.orders"):
+                from crm_new import number_waiting_orders
+                state["orders_numbered"] = number_waiting_orders(cur)
+            cur.execute("RELEASE SAVEPOINT number_orders")
         except Exception as ex:
-            cur.execute("ROLLBACK TO SAVEPOINT join_orders")
-            state["shopify_orders_joined"] = {"error": str(ex).strip()[:300]}
-            log(f"[NEWDB-SYNC] joining Shopify orders failed (will try again next time): {str(ex).strip()[:300]}")
+            cur.execute("ROLLBACK TO SAVEPOINT number_orders")
+            state["orders_numbered"] = {"error": str(ex).strip()[:300]}
+            log(f"[NEWDB-SYNC] numbering N- orders failed (will try again next time): {str(ex).strip()[:300]}")
         cur.execute("""INSERT INTO ops.run_state (run_code, state, updated_by) VALUES (%s, %s, 'newdb sync')
                        ON CONFLICT (run_code) DO UPDATE SET state = EXCLUDED.state, updated_by = EXCLUDED.updated_by,
                                                             updated_at = now()""",
@@ -3268,12 +3271,20 @@ def newdb_orders_test():
 
 @newdb_bp.route("/newdb-orders/run")
 def newdb_orders_run():
-    """CRM step 1, saved (packing slips copied earlier are deleted from Cloudinary). Safe to repeat: rows updated, never doubled."""
-    return start(save=True, kind="orders")
+    """CRM step 1, saved (packing slips copied earlier are deleted from Cloudinary). Safe to repeat: rows updated, never doubled.
+    SWITCHED OFF (PRODUCTION 2026-12-29, user: "no need of airtable" + "give order serial number for any order"): every
+    order gets this system's serial number (crm_new.next_order_number); copying Airtable "Orders" again would bring
+    Airtable's own numbers back. /newdb-orders/test (saves nothing) still works."""
+    if not secret_ok():
+        return jsonify({"ok": False, "error": "wrong secret"}), 403
+    log("[NEWDB] /newdb-orders/run refused: orders no longer come from Airtable")
+    return jsonify({"ok": False, "error": "switched off: orders no longer come from Airtable - every order gets this "
+                                          "system's serial number (2026-12-29)"}), 410
 
 
 def join_shopify_orders(cur):
-    """2026-12-25 (user: "yes" to: join the N- orders by themselves). A website order that came straight from Shopify
+    """NOT USED since 2026-12-29 (user: "no need of airtable"; orders get plain numbers in crm_new.py).
+    2026-12-25 (user: "yes" to: join the N- orders by themselves). A website order that came straight from Shopify
     (shopify_in.py) gets a temporary number N-1, N-2 ... because Airtable's Order # is not known yet. Every 15 minutes
     (the automatic copy, SECTION 3d) the waiting N- orders are looked up in Airtable "Orders" by their Shopify order id
     (one Airtable read, only when some are waiting; Airtable is only READ). When Airtable has the order:
