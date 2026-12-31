@@ -59,6 +59,8 @@ RF_MENU_WORDS_AR = ["عطور", "العطور", "عروض"]
 RF_MENU_SKIP_AR = ["الجسم", "الشعر", "بيوتي", "المنزل", "بطاقات", "بخور", "مكياج"]
 # safety: a read with fewer than this share of the products saved now is NOT complete (nothing marked 'Not on site')
 RF_MIN_SHARE = 0.5
+RF_EMPTY_TRIES = 3             # a section without products is opened this many times before it counts as "nothing read"
+RF_EMPTY_WAIT = 20             # seconds between those tries
 CDP_URL = "http://localhost:9222"
 # PERFUMES + GIFT SETS (same lists as reefperfumes.py - copied so this PC file needs no Flask)
 RF_ALWAYS_SKIP = ['gift card', 'sample', 'samples', 'discovery', 'giveaway*']
@@ -276,6 +278,24 @@ def rf_cards(page):
     return rows, bool(rows)
 
 
+def rf_read_section(page, url):
+    """Open one section and read its cards. A section that shows NO products is opened again (RF_EMPTY_TRIES times).
+    2026-12-31 (user: "first solve reef perfumes"): on 30 Dec every section opened without products just after Chrome
+    was started -> 0 products -> the whole shop failed that day. The next day the same script read all of them."""
+    for i in range(1, RF_EMPTY_TRIES + 1):
+        try:
+            goto(page, url)
+            rows, ok = rf_cards(page)
+        except Exception as ex:                          # page did not load in time -> same as an empty page
+            log(f"[RF] {url}: {(str(ex).splitlines() or ['no error text'])[0][:150]}")
+            rows, ok = [], False
+        if ok or i == RF_EMPTY_TRIES:
+            return rows, ok
+        log(f"[RF] no products on the page -> waiting {RF_EMPTY_WAIT} seconds and opening it again "
+            f"({i}/{RF_EMPTY_TRIES - 1})")
+        page.wait_for_timeout(RF_EMPTY_WAIT * 1000)
+
+
 # ============================================================ SECTION 4: save
 def db():
     url = os.environ.get("FF_DATABASE_URL")
@@ -334,8 +354,7 @@ def main():
         page = browser.contexts[0].new_page()
         for label, url in rf_sections(page):
             log(f"\n[RF] ===== {label}: {url}")
-            goto(page, url)
-            rows, ok = rf_cards(page)                            # UAE product cards (AED, ae.reefperfumes.com links)
+            rows, ok = rf_read_section(page, url)                # UAE product cards (AED, ae.reefperfumes.com links)
             kept = [r for r in rows if rf_keep(r["name"])]
             skipped += [r["name"] for r in rows if not rf_keep(r["name"])]
             for r in kept[:3]:
@@ -352,6 +371,8 @@ def main():
         return
     if not found:
         log("[RF] nothing read -> nothing saved")
+        # the reason shown on Settings -> Automate (before: "concurrent.futures._base.CancelledError", which says nothing)
+        print("ReadError: Reef's pages opened but showed no products (tried again too)", file=sys.stderr, flush=True)
         sys.exit(2)
     save(list(found.values()), complete)
     log("[RF] Done")
