@@ -46,6 +46,7 @@ import psycopg2.extras
 from flask import Blueprint, jsonify, request
 
 import audit
+from fulfillment import keep_status, keep_tracking
 
 shopify_in_bp = Blueprint("shopify_in", __name__)
 _hooks = {}
@@ -284,6 +285,10 @@ def save_order(cur, o):
         # (cancelled or partly fulfilled still change it).
         if old["fulfillment_status"] == "delivered" and v["fulfillment_status"] == "fulfilled":
             v["fulfillment_status"] = "delivered"
+        # 2026-12-31 (from test): marked as fulfilled on our Orders page -> Shopify's "unfulfilled" does not undo it
+        v["fulfillment_status"] = keep_status(old["fulfillment_status"], v["fulfillment_status"],
+                                              (old["raw"] or {}).get("shipments"), (old["raw"] or {}).get("cancelled_here"))
+        v["tracking_number"] = keep_tracking(old["tracking_number"], v["tracking_number"], (old["raw"] or {}).get("shipments"))
         cur.execute("UPDATE sales.orders SET " + ", ".join(f"{k} = %({k})s" for k in v) +
                     ", raw = COALESCE(raw, '{}'::jsonb) || %(raw)s, updated_at = now() WHERE id = %(id)s RETURNING "
                     + ", ".join(SAVED), {**v, "raw": raw, "id": oid})
@@ -310,12 +315,16 @@ def save_fulfillment(cur, f):
     this way). An order not saved yet waits for its order message."""
     if not f.get("order_id") or (f.get("status") or "") in ("cancelled", "error", "failure"):
         return None, "not used"
-    cur.execute("""SELECT id, fulfillment_status, courier, tracking_number, ship_by, fulfilled_at FROM sales.orders
+    cur.execute("""SELECT id, fulfillment_status, courier, tracking_number, ship_by, fulfilled_at,
+                          raw->'shipments' AS shipments FROM sales.orders
                     WHERE channel_code = %s AND external_order_id = %s FOR UPDATE""", (CHANNEL, str(f["order_id"])))
     old = cur.fetchone()
     if not old:
         return None, "order not saved yet"
     old = dict(old)
+    shipped_here = old.pop("shipments")
+    if any(s.get("cancelled") and f"gid://shopify/Fulfillment/{f.get('id')}" in (s.get("shopify_ids") or []) for s in shipped_here or []):
+        return old["id"], "cancelled here, not used"               # a late message about a shipment undone on our page
     new = dict(old)
     if (f.get("shipment_status") or "").lower() == "delivered" and old["fulfillment_status"] != "cancelled":
         new["fulfillment_status"] = "delivered"
@@ -323,7 +332,7 @@ def save_fulfillment(cur, f):
         new["fulfillment_status"] = "fulfilled"
     if f.get("tracking_number"):
         new["courier"] = txt(f.get("tracking_company"), 100) or old["courier"]
-        new["tracking_number"] = txt(f.get("tracking_number"), 100)
+        new["tracking_number"] = keep_tracking(old["tracking_number"], txt(f.get("tracking_number"), 100), shipped_here)
     new["ship_by"] = old["ship_by"] or ((f.get("created_at") or "")[:10] or None)
     if new["fulfillment_status"] in ("fulfilled", "delivered") and not old["fulfilled_at"]:
         new["fulfilled_at"] = f.get("created_at")
