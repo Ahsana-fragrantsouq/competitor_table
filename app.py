@@ -510,6 +510,7 @@ F_PRODUCT = "Product Name"
 F_SIZE = "Size"
 F_TYPE = "Type"
 F_CATEGORY = "Category"
+F_KIND = "Product type"     # Item Master Product type: Perfume / Gift Set / Tester ... (only for special_kind)
 
 # Competitor table field names
 C_NAME = "Name"
@@ -665,6 +666,27 @@ def detect_gender(normed):
     if men:
         return "men"
     return None
+
+
+# QA FIX D3 (2026-12-30, user: "fix d1,d2,d3"): a shop's gift set / tester / refill / body product is another product than
+# the normal bottle. Checked on the full title, because one extra word hardly lowers the score of a long perfume name.
+SET_WORDS = re.compile(r"\b(?:gift\s?sets?|sets?|coffret)\b|\d\s?ml\b[^+]{0,40}\+", re.I)      # also "100ml + 15ml"
+OTHER_KINDS = {
+    "tester": re.compile(r"\btesters?\b", re.I),
+    "refill": re.compile(r"\brefills?\b", re.I),
+    "body / hair product": re.compile(r"\bbody (?:lotion|cream|spray|mist|wash|butter|milk|oil|gel)\b|\bshower gel\b|"
+                                      r"\bdeodorants?\b|\bdeo\b|\bhair (?:mist|perfume)\b|\bafter ?shave\b|"
+                                      r"\bsoap\b|\bcandle\b", re.I),
+}
+
+
+def special_kind(text):
+    """What a product is besides a normal bottle: {'gift set'} / {'tester'} / {'refill'} / {'body / hair product'} / {}.
+    A gift set is only 'gift set', whatever is inside ("100ml + Body Lotion 75ml")."""
+    text = as_text(text)
+    if SET_WORDS.search(text):
+        return {"gift set"}
+    return {kind for kind, words in OTHER_KINDS.items() if words.search(text)}
 
 
 def parse_size(text):
@@ -981,6 +1003,7 @@ def match_one(fields, brand, brand_entries, by_barcode, trust_barcode=False):
       3. Name: best name_score >= MATCH_THRESHOLD (0.85) -> match.
          EDP vs EDT costs -0.12, so it only matches if the name is almost perfect.
          Two different products with the same score -> "ambiguous" (no match, sent as suggestion).
+         Their gift set / tester / refill / body product, while ours is not -> never linked by name, only a suggestion.
       4. Barcode check on the name match: our barcode and theirs both known but DIFFERENT -> only accepted
          when the name score >= BARCODE_CONFLICT_MIN (0.95), else no match + suggestion (another version of the
          perfume usually has its own barcode: "For Him" vs "Natura").
@@ -1020,6 +1043,14 @@ def match_one(fields, brand, brand_entries, by_barcode, trust_barcode=False):
     def type_blocks(e):
         return bool(fi_type and e["type"] and fi_type != e["type"] and {fi_type, e["type"]} & {"edt", "edc"})
 
+    # QA FIX D3 (2026-12-30): "La Vie Est Belle Tester" / "... Set 100ml + 15ml" was linked to our normal bottle (0.92).
+    # Only this direction: OUR tester may still follow the price of the normal bottle (as before). Barcode matches and
+    # links confirmed with OK / set by an admin are not changed.
+    our_kind = special_kind(f"{product_name} {as_text(fields.get(F_KIND))}")
+
+    def kind_blocks(e):
+        return special_kind(e.get("title")) - our_kind
+
     scored = [(s, e) for e in brand_entries if (s := score(e)) is not None]
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[0][0] if scored else 0.0
@@ -1046,6 +1077,16 @@ def match_one(fields, brand, brand_entries, by_barcode, trust_barcode=False):
         log(f"[TYPE-BLOCK] {product_name} -> only '{blocked[1]['title']}' ({blocked[1]['type']} vs ours {fi_type}) "
             f"-> not linked, suggestion only")
         return None, f"type differs (best: {blocked[1]['title']})", blocked[0], blocked[1]
+    blocked = scored[0]                                  # QA FIX D3: best one of the right type (maybe a set / tester)
+    scored = [(s, e) for s, e in scored if not kind_blocks(e)]
+    if blocked[0] >= MATCH_THRESHOLD and (not scored or scored[0][0] < MATCH_THRESHOLD):
+        kind = ", ".join(sorted(kind_blocks(blocked[1])))
+        if kind:
+            log(f"[KIND-BLOCK] {product_name} -> '{blocked[1]['title']}' is a {kind}, ours is not "
+                f"-> not linked, suggestion only")
+            return None, f"{kind} (best: {blocked[1]['title']})", blocked[0], blocked[1]
+    if not scored:
+        return None, f"low score (best: {blocked[1]['title']})", blocked[0], blocked[1]
     best_score, best = scored[0]
     if best_score < MATCH_THRESHOLD:
         return None, f"low score (best: {best['title']})", best_score, best
@@ -2151,12 +2192,14 @@ def ct_match_shop(shop_key, only_brands=None, least=True):
         # our SIZE: from the product name ("... 100 ml EDP ..."), else Item Master's Size field (item_master.size)
         cur.execute("SELECT to_regclass('item_master') IS NOT NULL")
         if cur.fetchone()[0]:
-            cur.execute("""SELECT ct.fi_record_id, ct.brand, ct.product_name, ct.perfume_name, ct.barcode, im.size
+            cur.execute("""SELECT ct.fi_record_id, ct.brand, ct.product_name, ct.perfume_name, ct.barcode, im.size,
+                                  im.product_type
                            FROM competitor_table ct LEFT JOIN item_master im ON im.fi_record_id = ct.fi_record_id""")
         else:
-            cur.execute("SELECT fi_record_id, brand, product_name, perfume_name, barcode, NULL FROM competitor_table")
+            cur.execute("SELECT fi_record_id, brand, product_name, perfume_name, barcode, NULL, NULL "
+                        "FROM competitor_table")
         groups = {}
-        for fid, brand, pname, perfume, barcode, im_size in cur.fetchall():
+        for fid, brand, pname, perfume, barcode, im_size, im_kind in cur.fetchall():
             summary["products"] += 1
             if not brand:
                 summary["skipped_no_brand"] += 1
@@ -2164,7 +2207,7 @@ def ct_match_shop(shop_key, only_brands=None, least=True):
             # size, type (EDP/EDT) and gender are read from the product name, e.g. "... 100 ml EDP Men Perfume";
             # F_SIZE = Item Master size ("100 ml") - match_one uses it first, the name second
             fields = {F_PRODUCT: pname, F_PERFUME: perfume, F_SIZE: im_size, F_TYPE: None,
-                      F_CATEGORY: pname, F_BARCODE: barcode}
+                      F_CATEGORY: pname, F_BARCODE: barcode, F_KIND: im_kind}
             groups.setdefault(brand, []).append((fid, fields))
         if only_brands:                           # Brands page -> Refresh: only these brands
             wanted = {b.strip().lower() for b in only_brands}

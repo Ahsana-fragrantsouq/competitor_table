@@ -122,6 +122,12 @@ def barcode_save():
         if not row:
             return jsonify({"ok": False, "error": "Product not found"}), 404
         old, sku = row
+        if bc != (old or "").strip():                  # QA FIX D4 (2026-12-30): not a barcode another item already has
+            import item_edit
+            used = item_edit.barcode_used_by(cur, fid, bc)
+            if used:
+                log(f"[BARCODE-EDIT] {user} {sku or fid}: refused {bc}, already used by {used}")
+                return jsonify({"ok": False, "error": f"Barcode {bc} is already used by {used}. Nothing was saved."}), 409
         # 1. Airtable first - if it refuses, nothing is changed anywhere
         ok, err = HOOKS["airtable_barcode"](fid, bc)
         if not ok:

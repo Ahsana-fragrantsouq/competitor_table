@@ -389,7 +389,29 @@ def our_link(fid):
 
 @web_bp.post(SAVE_URL)
 def create_in_website():
-    """Button 'Create in website': item_master -> Shopify (same steps as the API) -> item_master.shopify_id.
+    """Button 'Create in website'. Only ONE creation of the same product at a time.
+    QA FIX D1 (2026-12-30, user: "fix d1,d2,d3"): two people (or two tabs) clicking at the same moment both found
+    "no Shopify ID yet" and made TWO products in Shopify. Now the first click holds a lock in the database (it works for
+    all website processes, and goes away by itself if the website stops); the second one is refused with a message."""
+    fid = str((request.get_json(silent=True) or {}).get("fi_record_id") or "").strip()
+    if not can("items.create") or not fid:             # refused inside, with the right message
+        return _create_in_website()
+    lock = _conn()
+    try:
+        lock.autocommit = True                         # no open transaction while Shopify works
+        cur = lock.cursor()
+        cur.execute("SELECT pg_try_advisory_lock(hashtext('create in website'), hashtext(%s))", (fid,))
+        if not cur.fetchone()[0]:
+            log(f"[WEB-CREATE] {fid}: refused - already being created right now (second click by {g.get('user')})")
+            return jsonify({"ok": False, "error": "This product is being created in Shopify right now (another click or "
+                                                  "another person). Wait a minute, then refresh the page."}), 409
+        return _create_in_website()
+    finally:
+        lock.close()                                   # closing the connection also gives the lock back
+
+
+def _create_in_website():
+    """The work of the button: item_master -> Shopify (same steps as the API) -> item_master.shopify_id.
     No Airtable. Every step is saved in the Run history (run_history.py, page /item-master/history)."""
     if not can("items.create"):
         log(f"[WEB-CREATE] Refused: {g.get('user')} is not an admin")

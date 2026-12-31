@@ -34,6 +34,7 @@ How it works:
   1. Shopify sends a message to POST /shopify-products/webhook (products create / update / delete, stock change).
      The signature is checked; a message from another store is not used. The product is put on a waiting list
      (ops.run_state 'shopify_products_in'); a delete is marked at once.
+     Deleted products are ALSO asked every 45 seconds (deleted_since), for when Shopify's message is refused.
   2. Every 30 seconds one website process takes the products that waited at least WAIT_SECONDS (so the Edit button's
      own changes to Shopify have all arrived), reads each one FRESH from Shopify and saves what is different.
      So our own Edit / Update price coming back from Shopify finds nothing new and changes nothing.
@@ -599,6 +600,51 @@ def changed_since(since):
     return out
 
 
+# QA FIX D2 (2026-12-30, user: "fix d1,d2,d3"): a product deleted in Shopify was only noticed through Shopify's own message.
+# On the test site those messages are refused, so the item kept its dead Shopify ID and stayed "active".
+# Only products that Shopify's own list of events says were DELETED are used. "Not found in the store" is never taken as
+# deleted: the test database is a copy and has Shopify IDs of the live store, which the dev store does not know.
+DELETED_PRODUCTS = """query($q: String!, $after: String) { events(first: 100, after: $after, sortKey: CREATED_AT, query: $q) {
+  pageInfo { hasNextPage endCursor } nodes { action ... on BasicEvent { subjectId subjectType } } } }"""
+
+
+def deleted_since(since):
+    """[Shopify product ids] deleted in Shopify after `since`."""
+    out, after = [], None
+    while True:
+        d = gql(DELETED_PRODUCTS, {"q": f"subject_type:PRODUCT action:destroy created_at:>'{since}'",
+                                   "after": after}).get("events") or {}
+        for n in d.get("nodes") or []:
+            gid = str(n.get("subjectId") or "")
+            pid = gid.rsplit("/", 1)[-1]
+            if n.get("action") == "destroy" and gid.startswith("gid://shopify/Product/") and pid.isdigit():
+                out.append(pid)
+        if not (d.get("pageInfo") or {}).get("hasNextPage"):
+            return list(dict.fromkeys(out))
+        after = d["pageInfo"]["endCursor"]
+
+
+def check_deleted(conn, state, now):
+    """Mark the products deleted in Shopify since the last look. It has its own "last look" time: after a problem the
+    next check starts from the same moment again, and the normal check of changed products goes on."""
+    start = state.get("last_deleted_check") or state.get("last_check")
+    since = (datetime.fromisoformat(start) - timedelta(seconds=OVERLAP_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        results = []
+        for pid in deleted_since(since):
+            r = mark_deleted(conn, pid)
+            if r["products"]:                              # none = not one of ours, or already marked before
+                r["why"] = "check every 45 s"
+                results.append(r)
+                log(f"[SHOPIFY-PRODUCTS] deleted in Shopify {pid}: {r['result']}")
+        remember(conn, results, last_deleted_check=now.isoformat(timespec="seconds"), deleted_check_error=None)
+    except Exception as ex:
+        conn.rollback()
+        log(f"[SHOPIFY-PRODUCTS] check of deleted products failed (will try again): {str(ex)[:300]}")
+        if state.get("deleted_check_error") != str(ex)[:300]:
+            remember(conn, deleted_check_error=str(ex)[:300])
+
+
 def catch_up(conn, force=False):
     """Every CHECK_SECONDS: products Shopify changed since the last check.
     TEST SITE (2026-12-25, user: "the shopify product change sync is not updating in competitor system instantly its
@@ -616,6 +662,7 @@ def catch_up(conn, force=False):
         remember(conn, last_check=now.isoformat(timespec="seconds"), first_check=now.isoformat(timespec="seconds"))
         log("[SHOPIFY-PRODUCTS] first check: changes are followed from now on")
         return 0
+    check_deleted(conn, state, now)                        # QA FIX D2
     since = (datetime.fromisoformat(last) - timedelta(seconds=OVERLAP_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     found = changed_since(since)
     seen = {k: v for k, v in (state.get("seen") or {}).items() if v >= since}     # forget what is older than the window
@@ -819,6 +866,8 @@ def products_status():
                     "refused_messages": state.get("refused"),
                     "waiting": state.get("waiting") or {}, "last_check": state.get("last_check"),
                     "last_check_report": state.get("last_check_report"), "webhooks": state.get("webhooks"),
+                    "last_deleted_check": state.get("last_deleted_check"),
+                    "deleted_check_error": state.get("deleted_check_error"),
                     "last_results": state.get("last_results") or []})
 
 
