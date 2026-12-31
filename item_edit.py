@@ -23,6 +23,7 @@ Where things are (change them here):
 """
 
 import json
+import re
 from decimal import Decimal, InvalidOperation
 
 
@@ -520,6 +521,19 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
 
 
 # ============================================================ SECTION 4: save
+def barcode_used_by(cur, fid, barcode):
+    """Text "SKU product name" of ANOTHER item that already has this barcode, or None.
+    QA FIX D4 (2026-12-30, user: "fix d4,d5"): Create refused a used barcode, Edit (here and on the Competitor table card)
+    did not. Leading zeros do not count (085715... = 85715...), the same as in the matching."""
+    digits = re.sub(r"\D", "", str(barcode or "")).lstrip("0")
+    if not digits:
+        return None
+    cur.execute("""SELECT sku, product_name FROM item_master WHERE fi_record_id <> %s AND COALESCE(barcode, '') <> ''
+                     AND ltrim(regexp_replace(barcode, '[^0-9]', '', 'g'), '0') = %s ORDER BY sku LIMIT 1""", (fid, digits))
+    r = cur.fetchone()
+    return (" ".join(str(x) for x in r if x) or "another item") if r else None
+
+
 def save_edit(conn, fid, fields, user, opts=None):
     """Save the admin's changes. Returns (changed column list, new options list, error text or None).
     opts = pick lists already loaded (rename_option: many products in a row), else loaded here.
@@ -546,6 +560,11 @@ def save_edit(conn, fid, fields, user, opts=None):
         return [], [], "product not in Item Master"
     old = dict(zip(EDITABLE, row))
     changed = [c for c, v in new.items() if (old.get(c) if old.get(c) not in ("",) else None) != v]
+    if "barcode" in changed and new["barcode"]:       # QA FIX D4: only a CHANGED barcode is checked, so the items that
+        used = barcode_used_by(cur, fid, new["barcode"])      # already share one can still be edited
+        if used:
+            log(f"[ITEM-EDIT] {fid}: refused - barcode {new['barcode']} is already used by {used}")
+            return [], [], f"Barcode {new['barcode']} is already used by {used}. Nothing was saved."
     # product name ALWAYS rebuilt in today's format (= Shopify title): when its parts changed OR the saved name
     # is in an old format (e.g. '100 ml men EDT') -> a plain Save also fixes old names
     import item_create                                # (loaded here: item_create imports item_master)

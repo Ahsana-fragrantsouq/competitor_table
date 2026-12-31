@@ -124,10 +124,11 @@ def where_sql(q, channel, payment, shipping):
     if q:
         parts = ["o.order_number ILIKE %s", "o.external_order_id ILIKE %s", "o.shopify_order_no ILIKE %s",
                  "c.name ILIKE %s", "c.email::text ILIKE %s",
+                 "o.tracking_number ILIKE %s",             # QA FIX D5 (2026-12-30, user: "fix d4,d5")
                  """EXISTS (SELECT 1 FROM sales.order_lines l WHERE l.order_id = o.id
                                        AND (l.sku ILIKE %s OR l.title ILIKE %s))""",
                  "EXISTS (SELECT 1 FROM sales.payments p WHERE p.order_id = o.id AND p.reference ILIKE %s)"]
-        params += [like(q)] * 8
+        params += [like(q)] * 9
         digits = re.sub(r"\D", "", q).lstrip("0")            # 050 123 4567 finds +971501234567
         if len(digits) >= 6 and re.match(r"^[\d\s()+-]+$", q):
             parts.append("c.phone_e164 LIKE %s")
@@ -269,7 +270,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 {% else %}
 <form class="bar" method="get" action="/orders">
   <input name="q" value="{{ q }}" aria-label="Search orders"
-         placeholder="Search order no, channel order id, customer, phone, email, SKU, product, payment reference">
+         placeholder="Search order no, channel order id, customer, phone, email, SKU, product, tracking number, payment reference">
   {{ filter('channel', 'Sales channel', 'All sales channels', channels, channel) }}
   {{ filter('payment', 'Payment status', 'All payment statuses', payments, payment) }}
   {{ filter('shipping', 'Shipping status', 'All shipping statuses', shippings, shipping) }}
