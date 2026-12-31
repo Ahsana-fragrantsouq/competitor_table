@@ -32,6 +32,7 @@ from urllib.parse import quote, urlencode
 from flask import Blueprint, request, render_template_string, g, redirect
 import roles as roles_page                                 # Settings -> Role management (roles.py, 2026-12-11)
 from auth import list_users, list_roles, is_admin, can, MIN_PASSWORD      # User management (users are saved by auth.py)
+import order_settings                                     # Settings -> Orders (shipping carriers, 2026-12-30)
 import discount_rate                                      # Settings -> Auto discount rate (own file: discount_rate.py)
 import price_limits                                       # LOP / MOP boxes on the product card (own file: price_limits.py)
 import link_edit                                          # 'Edit link' for admins on the cards (link_edit.py)
@@ -419,6 +420,8 @@ SETTINGS_OPTIONS = [
     ("roles", "Role management", "Admin creates roles and chooses which functions each role can use; each user gets a role."),
     ("discount", "Auto discount rate", "How far below the cheapest competitor the suggested price is set."),
     ("automate", "Automate", "Run downloads, matching and price updates automatically on a schedule."),
+    # 2026-12-30, user: "in settings add "Orders " option . in that option to create shipping carriers" (order_settings.py)
+    ("orders", "Orders", "Shipping carriers and their tracking links."),
 ]
 
 
@@ -2299,6 +2302,10 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
 {% elif option and option[0] == 'roles' %}
 <a class="back" href="/settings">&larr; All settings</a>
 {{ roles_box|safe }}
+{# ======== 8b3 Orders: shipping carriers (box = order_settings.py BOX_HTML, 2026-12-30) ======== #}
+{% elif option and option[0] == 'orders' %}
+<a class="back" href="/settings">&larr; All settings</a>
+{{ orders_box|safe }}
 {# ======== 8c Auto discount rate (box = discount_rate.py DISCOUNT_HTML) ======== #}
 {% elif option and option[0] == 'discount' %}
 {# Auto discount rate: the whole box comes from discount_rate.py (DISCOUNT_HTML) - change it there #}
@@ -2333,6 +2340,7 @@ def settings_page(key=None):
     counts, brands, auto_set = {}, [], set()
     prefixes = {}                              # brand (lower case) -> SKU prefix (2026-12-25)
     discount_box = ""                                       # Auto discount rate box (only on /settings/discount)
+    orders_box = ""                                         # Settings -> Orders (order_settings.py)
     users = []
     roles, roles_box = [], ""                               # User management role lists / Role management box
     daily = {}
@@ -2344,6 +2352,8 @@ def settings_page(key=None):
             counts = tab_counts(cur)                 # numbers next to each shop in the Competitors menu
             if option and option[0] == "discount":
                 discount_box = discount_rate.render_box(cur)      # Auto discount rate box (discount_rate.py)
+            if option and option[0] == "orders":
+                orders_box = order_settings.render_box(cur)
             if option and option[0] == "users":
                 print(f"[USERS] User management opened by {g.get('user')} (admin: {is_admin()})", flush=True)
                 users = list_users() if is_admin() else []
@@ -2395,7 +2405,7 @@ def settings_page(key=None):
                 else render_nav("settings", option[0] if option else None, counts))
     return render_template_string(SETTINGS_HTML, nav_html=nav_html,
                                   nav_css=NAV_CSS, option=option, options=SETTINGS_OPTIONS, brands=brands, q=q, auto_set=auto_set, prefixes=prefixes,
-                                  discount_box=discount_box, error=request.args.get("error"),   # error = Users page messages
+                                  discount_box=discount_box, orders_box=orders_box, error=request.args.get("error"),   # error = Users page messages
                                   daily=daily, users=users, admin=is_admin(), roles=roles, roles_box=roles_box,
                                   role_names={**dict(roles), "main_admin": "Super admin"},   # 2026-12-14, user: "instead of main admin change to super admin"
                                   shop_keys={x["label"]: x["key"] for x in SOURCES},   # "N new" links

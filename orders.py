@@ -9,7 +9,9 @@ Shows the orders copied from Airtable by /newdb-orders/run (newdb.py SECTION 3m)
 sales.order_lines, sales.payments (payment reference), crm.customers. Newest order first, search + 3 filters.
 Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from orders"); the files are deleted too
 (newdb.py delete_packing_slips).
-Nothing can be changed here except the payment reference (Airtable has none filled in, so it is typed here).
+Changed here: the payment reference (Airtable has none filled in, so it is typed here) and, 2026-12-29, the shipping
+status with the button "Mark as fulfilled" (carrier + tracking number, fulfillment.py); 2026-12-30: Cancel order
+(order_cancel.py).
 Copying from Airtable again keeps the payment references typed here.
 
 PRODUCTION (2026-12-18, user: "now move the whole crm to live step by step like we do in test 1)orders
@@ -17,7 +19,10 @@ PRODUCTION (2026-12-18, user: "now move the whole crm to live step by step like 
 Customers page, "+ Create new order", Remove) is only shown when that page is installed (has_page()), so every step
 works on its own and the later steps only add their files.
 
-Who: permission crm.view = see the page, crm.edit = type a payment reference, crm.create = Create new order,
+PRODUCTION (2026-12-31, user: "yes prepare the first four for live without notify customer"): Mark as fulfilled, Cancel
+order, shipping status colours + shipping mode and Settings -> Orders come from the test site.
+
+Who: permission crm.view = see the page, crm.edit = type a payment reference / Mark as fulfilled, crm.create = Create new order,
 crm.delete = Remove (Settings -> Role management; 2026-12-19, user: "seperate options for create ,edit ,delete").
 
 Where things are:
@@ -28,11 +33,15 @@ Where things are:
 """
 
 import re
+from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 import psycopg2.extras
 from flask import Blueprint, current_app, g, jsonify, render_template_string, request
 
+import fulfillment
+import order_cancel
+import order_settings
 from auth import can
 
 orders_bp = Blueprint("orders", __name__)
@@ -71,8 +80,26 @@ def crm_menu():
 PAYMENT = {"pending": ("Pending", "gold"), "paid": ("Paid", "green"), "partially_paid": ("Partially paid", "gold"),
            "refunded": ("Refunded", "red"), "partially_refunded": ("Partially refunded", "red"),
            "voided": ("Cancelled / failed", "red")}
-SHIPPING = {"unfulfilled": ("New", "gold"), "partial": ("Partly shipped", "gold"), "fulfilled": ("Shipped", "blue"),
-            "delivered": ("Delivered", "green"), "returned": ("Returned", "red"), "cancelled": ("Cancelled", "red")}
+# PRODUCTION 2026-12-31, from the test site (2026-12-29, user: "in orders add add shipping status (new,shipped etc different status with different colours)
+# near order number and shipping mode near payment status (standard or expedited)"): every status has its own colour
+SHIPPING = {"unfulfilled": ("New", "gold"), "partial": ("Partly shipped", "orange"), "fulfilled": ("Shipped", "blue"),
+            "delivered": ("Delivered", "green"), "returned": ("Returned", "purple"), "cancelled": ("Cancelled", "red")}
+
+
+def shipping_mode(name):
+    """Shipping method the customer chose, as Shopify / Amazon call it -> (word, colour). "Expedited Shipping" ->
+    Expedited, "Standard Shipping" -> Standard; any other name (Europe Shipping ...) is shown as it is. None = not known
+    raw 'ship_method' = read once from the live store for website orders that came through Airtable (2026-12-29).
+    (orders copied from Airtable and orders made by hand have none): nothing is shown."""
+    name = " ".join(str(name or "").split())
+    if not name:
+        return None
+    low = name.lower()
+    if "expedited" in low or "express" in low:
+        return "Expedited", "teal"
+    if "standard" in low:
+        return "Standard", ""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)[:60], ""            # Amazon: NextDay -> Next Day
 
 
 # ============================================================ SECTION 2: read orders
@@ -120,8 +147,11 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     total = cur.fetchone()["n"]
     page = min(page, max(1, -(-total // PER_PAGE)))
     cur.execute(f"""
-        SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
-               o.fulfillment_status, o.ship_by, ch.name AS channel,
+        SELECT o.id, o.channel_code, o.raw->'cancelled_here' AS cancelled_here, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
+               o.fulfillment_status, o.ship_by, o.courier, o.tracking_number, o.raw->'shipments' AS shipments, ch.name AS channel,
+               COALESCE(o.raw->'shopify'->'shipping_lines'->0->>'title',
+                        o.raw->'amazon'->>'ShipmentServiceLevelCategory',
+                        o.raw->>'ship_method') AS ship_method,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
@@ -136,12 +166,22 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     rows = [dict(r) for r in cur.fetchall()]
     lines = {}
     if rows:
-        cur.execute("""SELECT order_id, sku, title, qty, unit_price, line_total FROM sales.order_lines
+        cur.execute("""SELECT id, order_id, sku, title, qty, unit_price, line_total FROM sales.order_lines
                        WHERE order_id = ANY(%s) ORDER BY id""", ([r["id"] for r in rows],))
         for ln in cur.fetchall():
             lines.setdefault(ln["order_id"], []).append(ln)
+    known = order_settings.carriers(cur)                     # tracking links (Settings -> Orders, 2026-12-30)
     for r in rows:
         r["lines"] = lines.get(r["id"], [])
+        for ln, left in zip(r["lines"], fulfillment.remaining(r["lines"], r["shipments"])):
+            ln["left"] = left                                # pieces still to send (Mark as fulfilled)
+        for s in r["shipments"] or []:
+            s["day"] = datetime.strptime(s["at"][:19], "%Y-%m-%dT%H:%M:%S") + timedelta(hours=4)      # UTC -> Dubai
+            s["day"] = s["day"].strftime("%d %b %Y")
+            s["track"] = [(t, order_settings.track_url(known, s["carrier"], t)) for t in s["tracking"] or []]
+        urls = dict(x for s in fulfillment.active(r["shipments"]) for x in s["track"])     # each shipment has its own carrier
+        r["track"] = [(t, urls[t] if t in urls else order_settings.track_url(known, r["courier"], t))
+                      for t in (r["tracking_number"] or "").split(", ") if t]
         names = r["airtable_products"]                       # old orders: a product on the order itself, no lines
         r["airtable_products"] = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
         r["pieces"] = sum(ln["qty"] for ln in r["lines"])
@@ -150,6 +190,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
         if r["payment_status"] == "voided" and r["airtable_payment"]:
             r["pay_word"] = r["airtable_payment"]
         r["ship_word"], r["ship_colour"] = SHIPPING[r["fulfillment_status"]]
+        r["ship_mode"] = shipping_mode(r["ship_method"])
     return rows, total, page
 
 
@@ -157,7 +198,8 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
 # the look of all CRM pages (customers.py uses it too)
 CRM_CSS = """
  :root{--bg:#1c1b19;--card:#252420;--line:#3a3833;--text:#f2efe9;--muted:#a9a397;--gold:#d8b76e;
-       --green:#8cc58c;--red:#e0806c;--blue:#8fb8de}
+       --green:#8cc58c;--red:#e0806c;--blue:#8fb8de;
+       --orange:#e8a05c;--purple:#bda2e6;--teal:#6fd0c0}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
  .page{max-width:none;margin:0 auto;padding:22px 18px 40px}   /* FULL WIDTH (2026-12-18, user: "i want to change the whole competitor system's with as full size"): no 920px limit */
@@ -181,6 +223,8 @@ CRM_CSS = """
  .tags{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px}
  .tag{font-size:13px;font-weight:600;border-radius:999px;padding:4px 12px;border:1px solid;color:var(--muted)}
  .tag.gold{color:var(--gold)} .tag.green{color:var(--green)} .tag.red{color:var(--red)} .tag.blue{color:var(--blue)}
+ .tag.orange{color:var(--orange)} .tag.purple{color:var(--purple)} .tag.teal{color:var(--teal)}
+ .title .tag{display:inline-block;margin-left:8px;vertical-align:2px;white-space:nowrap}
  .facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px 18px;margin:0}
  .facts dt{color:var(--muted);font-size:13px} .facts dd{margin:2px 0 0;font-size:15px;overflow-wrap:anywhere}
  .facts a{color:var(--gold)}
@@ -199,8 +243,10 @@ CRM_CSS = """
  .pbtn.off{visibility:hidden}
  .remove{background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
  .remove:hover{border-color:var(--red)}
- .foot{position:relative} .foot>.remove{position:absolute;right:0;top:8px} .foot summary{min-height:28px;padding-top:4px}
- .foot>p.cust{min-height:36px;margin:12px 90px 0 0;padding-top:4px}
+ .foot{position:relative} .foot>.btns{position:absolute;right:0;top:8px;display:flex;gap:8px}
+ .cancelorder{background:none;border:1px solid var(--line);border-radius:8px;color:var(--gold);font-size:14px;padding:6px 14px;cursor:pointer}
+ .cancelorder:hover{border-color:var(--gold)} .foot summary{min-height:28px;padding-top:4px}
+ .foot>p.cust{min-height:36px;margin:12px 210px 0 0;padding-top:4px}
  /* 2026-12-17, user (screenshot): "move to marked area" = Create new button on the right, above the first card */
  .inforow{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap} .info a.pbtn{color:#1c1b19}
 """
@@ -212,6 +258,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <div class="topbar"><h1>Orders</h1>
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
+""" + fulfillment.TRACK_MACRO + """
 {% macro filter(name, label, all, options, chosen) %}
   <select name="{{ name }}" aria-label="{{ label }}" onchange="this.form.submit()"><option value="">{{ all }}</option>
   {% for k, v in options %}<option value="{{ k }}"{{ ' selected' if k == chosen }}>{{ v }}</option>{% endfor %}</select>
@@ -235,28 +282,33 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 {% for o in rows %}
 <div class="card">
   <div class="titlerow">
-    <div><div class="title">Order {{ o.order_number or '(no number)' }}</div>
+    <div><div class="title">Order {{ o.order_number or '(no number)' }}
+        <span class="tag {{ o.ship_colour }}">{{ o.ship_word }}</span></div>
       <div class="cust">{% if o.customer_id %}{% if has_page('customers') %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% else %}{{ o.customer or '(no name)' }}{% endif %}{% if o.phone %} · {{ o.phone }}{% endif %}{% else %}No customer{% endif %}</div></div>
     <div class="total">{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}</div>
   </div>
   <div class="tags"><span class="tag">Sales channel: {{ o.channel }}</span>
     <span class="tag {{ o.pay_colour }}">Payment: {{ o.pay_word }}</span>
-    <span class="tag {{ o.ship_colour }}">Shipping: {{ o.ship_word }}</span></div>
+    {% if o.ship_mode %}<span class="tag {{ o.ship_mode[1] }}">Shipping mode: {{ o.ship_mode[0] }}</span>{% endif %}</div>
   <dl class="facts">
     <div><dt>Order date</dt><dd>{{ o.order_day.strftime('%d %b %Y') }}</dd></div>
     <div><dt>Shipping date (ship by)</dt><dd>{{ o.ship_by.strftime('%d %b %Y') if o.ship_by else '-' }}</dd></div>
     <div><dt>Order ID</dt><dd>{{ o.id }}</dd></div>
     <div><dt>Channel order ID</dt><dd>{{ o.external_order_id or '-' }}</dd></div>
     <div><dt>Shopify order no</dt><dd>{{ o.shopify_order_no or '-' }}</dd></div>
+    <div><dt>Shipping carrier</dt><dd>{{ o.courier or '-' }}</dd></div>
+    <div><dt>Tracking number</dt><dd>{% if o.track %}{{ track_links(o.track) }}{% else %}-{% endif %}</dd></div>
     <div><dt>Payment reference</dt><dd>
       {% if can('crm.edit') %}<form class="ref" data-id="{{ o.id }}"><input name="reference" maxlength="200" autocomplete="off"
         aria-label="Payment reference of order {{ o.order_number or o.id }}" value="{{ o.payment_reference or '' }}"><button type="submit">Save</button></form>
         <div class="said" role="status"></div>
       {% else %}{{ o.payment_reference or '-' }}{% endif %}</dd></div>
   </dl>
-  <div class="foot">
+  """ + fulfillment.FORM_HTML + """
+  {% if o.cancelled_here %}<p class="cust" style="margin-top:12px">Cancelled here by {{ o.cancelled_here.by }}{% if o.cancelled_here.shopify %} - Shopify: {{ o.cancelled_here.shopify }}{% endif %}</p>{% endif %}
+  <div class="foot"><div class="btns">""" + order_cancel.BUTTON_HTML + """
   {% if can('crm.delete') and has_page('crm_new') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
-    data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}
+    data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}</div>
   {% if o.lines %}
   <details class="items"><summary>{{ o.pieces }} item{{ '' if o.pieces == 1 else 's' }}</summary>
     <div class="scroll"><table><tr><th>SKU</th><th>Product</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr>
@@ -304,6 +356,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
         .then(function () { b.disabled = false; });
     });
   });
+""" + fulfillment.FORM_JS + order_cancel.BUTTON_JS + """
 </script>
 {% endif %}
 </div></body></html>"""
@@ -317,7 +370,7 @@ def orders_page():
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
         page = 1
-    rows, total, channels = [], 0, []
+    rows, total, channels, carriers = [], 0, [], []
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -328,6 +381,7 @@ def orders_page():
                            WHERE EXISTS (SELECT 1 FROM sales.orders o WHERE o.channel_code = c.code) ORDER BY name""")
             channels = [(r["code"], r["name"]) for r in cur.fetchall()]
             rows, total, page = find_orders(cur, page=page, **f)
+            carriers = [c["name"] for c in order_settings.carriers(cur)]
     finally:
         conn.close()
 
@@ -336,7 +390,7 @@ def orders_page():
     log(f"[ORDERS] page shown to {g.get('user')}: {total} orders, page {page}" + ("" if ready else " (not copied yet)"))
     return render_template_string(
         ORDERS_HTML, nav_html=competitors_page.render_nav("crm", "crm-orders", counts), nav_css=competitors_page.NAV_CSS,
-        crm_css=CRM_CSS,
+        crm_css=CRM_CSS + fulfillment.FORM_CSS, carriers=carriers,
         ready=ready, rows=rows, total=total, page=page, pages=max(1, -(-total // PER_PAGE)), link=link, can=can,
         has_page=has_page,
         channels=channels, payments=[(k, v[0]) for k, v in PAYMENT.items()],
