@@ -12,7 +12,7 @@ User: menu "Bundle" after Item Master with "Create bundle form"; then the form:
   native bundle, with its own price in all 5 markets (UAE, Asia, Kuwait, America, Qatar).
   Price = sum of each product's UAE price x quantity (user's choice: UAE price), minus the discount.
 
-Menu Bundle ▾ -> Bundles (/bundle) | Create bundle form (/bundle/new). Creating = admins only; everyone logged in sees the list.
+Menu Item Master ▾ -> Bundles (/bundle) with Create bundle form (/bundle/new) under it (2026-12-31; own menu before). Creating = admins only; everyone logged in sees the list.
 
 Where things are (change them here):
   SECTION 1  settings        -> BUNDLE_OPTIONS (menu), MIN_ITEMS / MAX_ITEMS / MAX_QTY, SKU_JOIN
@@ -52,7 +52,7 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: settings
-# Bundle dropdown: (key = cur_key of that page, link, text). New pages = one more line here.
+# Lines in the Item Master dropdown (2026-12-31): (key = cur_key of that page, link, text). New pages = one more line here.
 BUNDLE_OPTIONS = [
     ("bundle-list", "/bundle", "Bundles"),
     ("bundle-new", "/bundle/new", "Create bundle form"),

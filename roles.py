@@ -51,7 +51,7 @@ def log(*a):
 GROUPS = [("competitor", "Competitor table"), ("pricing", "Competitor table: prices"), ("shops", "Competitors"),
           ("brandstore", "Brands Store"), ("settings", "Settings"), ("users", "Settings: users and roles"),
           ("items", "Item Master"), ("runs", "Item Master: Run history"), ("history", "Item Master: Change history"),
-          ("brands", "Item Master: Brands"), ("bundles", "Bundles"), ("orders", "CRM: Orders"),
+          ("brands", "Item Master: Brands"), ("bundles", "Item Master: Bundles"), ("orders", "CRM: Orders"),
           ("customers", "CRM: Customers"), ("whatsapp", "CRM: WhatsApp messages"), ("crm", "CRM: campaigns"),
           ("extractor", "Photo extractor"), ("purchasing", "Purchasing")]
 PERMISSION_HELP = {
