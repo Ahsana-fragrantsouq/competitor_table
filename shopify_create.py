@@ -65,6 +65,9 @@ CLIENT_SECRET = os.environ.get("SHOPIFY_CLIENT_SECRET", "")
 # that TOKEN is not empty; the real token for every call comes from access_token())
 TOKEN = os.environ.get("SHOPIFY_API_TOKEN", "") or ("(client credentials)" if CLIENT_ID and CLIENT_SECRET else "")
 API_VERSION = os.environ.get("SHOPIFY_API_VERSION", "2025-01")
+# 2027-01-01 (user: "Internal Server Error" on /orders): orders.py, fulfillment.py and order_notify.py (from the test site)
+# ask this file if it is the test site; it was missing here. Render env TEST_SITE=on only on the test site, off on production.
+TEST_SITE = os.environ.get("TEST_SITE", "off").lower() in ("on", "1", "true", "yes")
 TIMEOUT = 40                         # seconds per Shopify request
 SAVE_URL = "/item-master/create-in-website"
 # same price lists as Combined_codes/create_shopify_item.py (only UAE gets a price: the old flow sent only UAE Price)
