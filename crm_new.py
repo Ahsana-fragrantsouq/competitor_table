@@ -7,6 +7,8 @@ The fields are the ones of the user's lists for the Orders and Customers pages (
 order total = products + shipping charge, the same as the Airtable copy).
 Saves ONLY into our database: sales.orders / order_lines / payments and crm.customers / customer_identities, and one
 row in the Change history. It does NOT create anything in Shopify or Airtable and does NOT change the stock.
+PRODUCTION (2027-01-01, user: "yes prepare also create in shopify for live"): a fragrantsouq.com order is also created in Shopify
+when "Also create in Shopify" is ticked (order_to_shopify.py).
 
 Order number: PRODUCTION (2026-12-29, user: "is new orders in competitor system depending on airtable . no need of
 airtable" + "give order serial number for any order"): every new order (made here, WhatsApp or straight from Shopify)
@@ -36,6 +38,7 @@ import psycopg2.extras
 from flask import Blueprint, g, jsonify, request
 
 import audit
+import order_to_shopify
 from auth import can
 from customers import TOP_HTML, show
 from orders import PAYMENT, SHIPPING, like
@@ -139,6 +142,8 @@ FORM_CSS = """<style>
  .line{display:grid;grid-template-columns:1fr 80px 120px 100px 70px;gap:10px;align-items:end;border-top:1px solid var(--line);padding:12px 0}
  .line .name{align-self:center;overflow-wrap:anywhere} .line .sum{padding-bottom:12px;text-align:right}
  @media(max-width:640px){.line{grid-template-columns:1fr 1fr} .line .name{grid-column:1/-1}}
+ .toshop{display:flex;align-items:center;gap:10px;margin-top:16px;cursor:pointer;flex-wrap:wrap} .toshop[hidden]{display:none}
+ .toshop small{color:var(--muted)} .toshop input{width:20px;height:20px;accent-color:#f2d675}
  .save{display:flex;gap:16px;align-items:center;flex-wrap:wrap} .save button{border:0;cursor:pointer;font-size:16px;min-height:48px}
  .save button:disabled{opacity:.6} #said{overflow-wrap:anywhere} #said.bad{color:var(--red)}
  .save a.cancel{margin-left:auto;color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:12px;
@@ -357,11 +362,14 @@ ORDER_HTML = TOP_HTML + FORM_CSS + """
   <label>Payment reference<input name="reference" maxlength="200" autocomplete="off"></label>
   <label>Shipping status<select name="shipping">{% for k, v in shippings %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
   <label>Shipping charge (AED)<input name="ship_charge" id="ship" type="number" min="0" step="0.01" value="0"></label>
-</div></div>
+</div>
+{% if to_shopify %}<label class="toshop" id="toshop" hidden><input type="checkbox" id="shopbox" checked> Also create in Shopify
+  <small>({{ store }}: the stock goes down, no email to the customer)</small></label>{% endif %}
+</div>
 <div class="save"><button class="pbtn" type="submit">Save order</button>
   <span class="total">Total <span id="total">0.00</span> AED</span><span id="said" role="status"></span>
   <a class="cancel" href="/orders">Cancel</a></div>
-<p class="cust">Saved on this website only: nothing is created in Shopify and the stock does not change.</p>
+<p class="cust" id="where">Saved on this website only: nothing is created in Shopify and the stock does not change.</p>
 </form>
 <script>""" + SEND_JS + """
   var customer = null, lines = [], $ = function (id) { return document.getElementById(id); };
@@ -413,6 +421,18 @@ ORDER_HTML = TOP_HTML + FORM_CSS + """
     lines.push(l); $("lines").appendChild(row); sums();
   });
   $("ship").oninput = sums;
+  // Also create in Shopify (order_to_shopify.py, 2027-01-01): only for fragrantsouq.com. key = this order is never made twice
+  var key, form = $("f");
+  function newKey() { key = "cs-" + Date.now().toString(36) + (Math.random().toString(36) + "00000000000").slice(2, 13); }
+  newKey();
+  window.addEventListener("pageshow", function (e) { if (e.persisted) newKey(); });      // Back button = a new order
+  function toShopify() { return !!$("toshop") && !$("toshop").hidden && $("shopbox").checked; }
+  function where() {
+    if ($("toshop")) $("toshop").hidden = form.channel.value !== "web_uae" || !!(form.external_id.value.trim() || form.shopify_no.value.trim());
+    $("where").textContent = toShopify() ? "Created in Shopify first, then saved on this website."
+      : "Saved on this website only: nothing is created in Shopify and the stock does not change.";
+  }
+  form.addEventListener("input", where); form.addEventListener("change", where); where();
   {% if chosen %}choose({{ chosen|tojson }});{% endif %}
   $("f").addEventListener("submit", function (e) {
     e.preventDefault();
@@ -420,6 +440,7 @@ ORDER_HTML = TOP_HTML + FORM_CSS + """
     body.customer = customer && customer.id;
     body.lines = lines.map(function (l) { return {kind: l.kind, id: l.id, qty: l.q.value, price: l.p.value}; });
     if (!lines.length) { $("said").className = "bad"; $("said").textContent = "Please add a product."; $("pq").focus(); return; }
+    if (toShopify()) { body.to_shopify = true; body.key = key; }
     if (!customer && !confirm("No customer is chosen. Save the order without a customer?")) return;
     send("/orders/new", body, this.querySelector("button[type=submit]"), function (d) {
       location.href = "/orders?q=" + encodeURIComponent(d.order_number);
@@ -443,6 +464,7 @@ def order_form():
             r = cur.fetchone()
             chosen = {"id": r["id"], "label": customer_label(r)} if r else None
         return show(ORDER_HTML, cur, "Create new order", "crm-orders", channels=CHANNELS, chosen=chosen,
+                    to_shopify=order_to_shopify.possible(), store="fragrantsouq.com",
                     today=datetime.now(timezone(timedelta(hours=4))).date().isoformat(),        # UAE day
                     payments=[(k, v[0]) for k, v in PAYMENT.items()], shippings=[(k, v[0]) for k, v in SHIPPING.items()])
     finally:
@@ -519,6 +541,49 @@ def number_waiting_orders(cur):
     return {"renumbered": done} if done else {"renumbered": 0}
 
 
+def in_shopify(cur, b, channel, ext, ordered, pay, shipping, cid, lines, ship_charge, subtotal):
+    """"Also create in Shopify" is ticked (order_to_shopify.py, 2027-01-01) -> {"ext", "name", "note"} of the new Shopify order,
+    or {"id", "order_number"} when this order is saved already (a second click)."""
+    key = str(b.get("key") or "")
+    if not order_to_shopify.KEY.fullmatch(key):
+        raise Wrong("Please refresh the page and try again.")
+    if channel != "web_uae":
+        raise Wrong("Only orders of fragrantsouq.com can be created in Shopify.")
+    if ext or txt(b, "shopify_no"):
+        raise Wrong("This order has a Shopify number already, so it is not created in Shopify again. Please take the tick off "
+                    "Also create in Shopify.")
+    order_to_shopify.lock(cur, key)
+    cur.execute("""SELECT id, order_number FROM sales.orders WHERE created_at > now() - interval '2 days'
+                      AND (raw->'to_shopify'->>'key' = %s OR raw->'shopify'->>'source_identifier' = %s)""", (key, key))
+    r = cur.fetchone()
+    if r:
+        return {"id": r["id"], "order_number": r["order_number"]}
+    if ordered != datetime.now(timezone(timedelta(hours=4))).date():
+        raise Wrong("Shopify gives a new order today's date. Please choose today as the order date, or take the tick off Also "
+                    "create in Shopify.")
+    if pay not in ("pending", "paid"):
+        raise Wrong("For an order in Shopify the payment status must be Pending or Paid.")
+    if shipping != "unfulfilled":
+        raise Wrong("For an order in Shopify please leave the shipping status on New, then click Mark as fulfilled on the order.")
+    for x in lines:
+        if x[1]:
+            raise Wrong(f"{x[2]} is a bundle. An order with a bundle cannot be created in Shopify from here. Please take the tick "
+                        "off Also create in Shopify.")
+    need = {}                                                    # the same product twice = the stock of both together
+    for x in lines:
+        need[x[2]] = need.get(x[2], 0) + x[4]
+    if len(need) < len(lines):
+        raise Wrong("The same product is in this order twice. Please use one line with the full quantity.")
+    oid, name = order_to_shopify.create(cur, key, cid, [(x[2], x[4], x[5]) for x in lines], ship_charge, subtotal + ship_charge, pay)
+    # Shopify's own message may have saved it after a first try whose answer got lost
+    cur.execute("SELECT id, order_number FROM sales.orders WHERE channel_code = %s AND external_order_id = %s", (channel, oid))
+    r = cur.fetchone()
+    if r:
+        return {"id": r["id"], "order_number": r["order_number"]}
+    return {"ext": oid, "name": name, "note": {"key": key, "by": g.get("user"),
+                                               "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}}
+
+
 def add_order(cur, b):
     channel = txt(b, "channel")
     if channel not in dict(CHANNELS):
@@ -563,15 +628,22 @@ def add_order(cur, b):
     subtotal = sum(x[6] for x in lines)
     if subtotal + ship_charge >= 10 ** 9:
         raise Wrong("The order total is too high.")
+    made = {}
+    if b.get("to_shopify") is True:                               # order_to_shopify.py, 2027-01-01 (before the order number is
+        made = in_shopify(cur, b, channel, ext, ordered, pay, shipping, cid, lines, ship_charge, subtotal)   # taken: others need not wait)
+        if "order_number" in made:
+            return made
+        ext = made["ext"]
     number = next_order_number(cur)
-    row = {"order_number": number, "channel_code": channel, "external_order_id": ext, "shopify_order_no": txt(b, "shopify_no", 50),
+    row = {"order_number": number, "channel_code": channel, "external_order_id": ext, "shopify_order_no": made.get("name") or txt(b, "shopify_no", 50),
            "customer_id": cid, "order_date": f"{ordered} 00:00:00+04", "ship_by": ship_by, "subtotal": subtotal,
            "shipping_charged": ship_charge, "total": subtotal + ship_charge, "payment_status": pay, "fulfillment_status": shipping}
     cur.execute("""INSERT INTO sales.orders (order_number, channel_code, external_order_id, shopify_order_no, customer_id, order_date,
-                                             ship_by, subtotal, shipping_charged, total, payment_status, fulfillment_status)
+                                             ship_by, subtotal, shipping_charged, total, payment_status, fulfillment_status, raw)
                    VALUES (%(order_number)s, %(channel_code)s, %(external_order_id)s, %(shopify_order_no)s, %(customer_id)s,
                            %(order_date)s, %(ship_by)s, %(subtotal)s, %(shipping_charged)s, %(total)s, %(payment_status)s,
-                           %(fulfillment_status)s) RETURNING id""", row)
+                           %(fulfillment_status)s, %(raw)s) RETURNING id""",
+                {**row, "raw": psycopg2.extras.Json({"to_shopify": made["note"]}) if made else None})
     oid = cur.fetchone()["id"]
     psycopg2.extras.execute_values(cur, """INSERT INTO sales.order_lines (order_id, product_id, bundle_id, sku, title, qty,
                                                                           unit_price, line_total) VALUES %s""",
