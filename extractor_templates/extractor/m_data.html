@@ -126,9 +126,9 @@
   <footer>
     <div id="msg" class="msg" role="status"></div>
     <div class="foot-row">
-      <button id="deleteBtn" class="ghost danger" type="button" disabled>Delete selected</button>
+      <button id="deleteBtn" class="ghost danger" type="button" disabled{% if not can('extractor.delete') %} style="display:none"{% endif %}>Delete selected</button>
     </div>
-    <div class="foot-row" id="skuRow">
+    <div class="foot-row" id="skuRow"{% if not can('extractor.edit') %} style="display:none"{% endif %}>
       <button id="updateSkusBtn" class="primary" type="button" disabled>Update SKUs</button>
     </div>
   </footer>
@@ -168,6 +168,7 @@ const DATA = JSON.parse(document.getElementById('saved-data').textContent);
 // PRODUCTION (2026-12-19, user: "in mobile photo extractor app view link is not there"): item has a SKU that is in Item Master -> "View link" opens that product
 // (only for roles that may open Item Master, like the computer page)
 const CAN_VIEW = {{ (can_view or false)|tojson }};
+const CAN_EDIT = {{ can('extractor.edit')|tojson }};      // 2026-12-31: Generate SKU / Update SKUs (Role management)
 
 
 const $ = (id) => document.getElementById(id);
@@ -224,11 +225,11 @@ function masterCard(r) {
         ${r.product_name ? `<div class="pname">${esc(r.product_name)}</div>` : ''}
         <div class="sku-row">
           <label for="sku-${r.id}">SKU</label>
-          <input type="text" id="sku-${r.id}" class="sku${edited ? ' edited' : ''}" data-id="${r.id}" value="${esc(current)}" autocomplete="off" autocapitalize="characters">
+          <input type="text" id="sku-${r.id}" class="sku${edited ? ' edited' : ''}" data-id="${r.id}" value="${esc(current)}"${CAN_EDIT ? '' : ' readonly'} autocomplete="off" autocapitalize="characters">
         </div>
         <div class="card-actions">
           ${r.image_url ? `<a class="photo-link" href="${esc(r.image_url)}" target="_blank" rel="noopener">View photo</a>` : '<span></span>'}
-          ${!r.sku ? `<button type="button" class="airtable-btn" data-id="${r.id}">Generate SKU</button>`
+          ${!r.sku && !CAN_EDIT ? '' : !r.sku ? `<button type="button" class="airtable-btn" data-id="${r.id}">Generate SKU</button>`
             : CAN_VIEW && r.im_sku ? `<a class="view-link" target="_blank" href="/item-master?q=${encodeURIComponent(r.im_sku + ',')}">View link</a>`
             : CAN_VIEW ? '<span class="not-in-im">Not in Item Master</span>'
             : '<span class="matched">SKU matched</span>'}

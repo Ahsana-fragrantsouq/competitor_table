@@ -3576,7 +3576,7 @@ def automate_save_route():
     """'Update all' on /settings/automate. Body: {"auto": [brands ticked], "manual": [brands unticked]}.
     Saves the choice, then updates the newly automatic brands' prices in Airtable in the background."""
     # QA FIX H1 (2026-12-01, user: "fix H1"): only admins may switch brands to automatic (it changes store prices).
-    if not can("settings.pricing"):   # role management (2026-12-11): was "admins only"
+    if not can("settings.automate"):   # role management (2026-12-11): was "admins only"
         log(f"[AUTOMATE] Refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}

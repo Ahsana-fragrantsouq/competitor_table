@@ -299,8 +299,9 @@ NAV_CSS = """
 
 NAV_HTML = """
 <nav class="menu" aria-label="Main menu">
-  <a href="/competitors?tab=competitor" class="{{ 'on' if active == 'competitor' else '' }}">Competitor table</a>
-  <details class="dd" id="ddComp">
+  {# 2026-12-31: only the pages the role may see (Settings -> Role management) #}
+  {% if can('competitor.view') %}<a href="/competitors?tab=competitor" class="{{ 'on' if active == 'competitor' else '' }}">Competitor table</a>{% endif %}
+  {% if can('shops.view') %}<details class="dd" id="ddComp">
     <summary class="{{ 'on' if active == 'shop' else '' }}">Competitors<span class="car">&#9662;</span></summary>
     <div class="ddmenu">
       {% for s in sources if s.key != 'competitor' and s.menu != 'brands' %}
@@ -308,9 +309,9 @@ NAV_HTML = """
         <span>{{ s.label }}</span><span class="n">{{ counts.get(s.key, 0) }}</span></a>
       {% endfor %}
     </div>
-  </details>
+  </details>{% endif %}
   {# "Brands Store" dropdown: brands' own shops (SOURCES with "menu": "brands", e.g. Emirates Pride) - same pages as competitors #}
-  <details class="dd" id="ddBrand">
+  {% if can('brandstore.view') %}<details class="dd" id="ddBrand">
     <summary class="{{ 'on' if active == 'brandshop' else '' }}">Brands Store<span class="car">&#9662;</span></summary>
     <div class="ddmenu">
       {% for s in sources if s.menu == 'brands' %}
@@ -318,24 +319,24 @@ NAV_HTML = """
         <span>{{ s.label }}</span><span class="n">{{ counts.get(s.key, 0) }}</span></a>
       {% endfor %}
     </div>
-  </details>
-  <details class="dd" id="ddSet">
+  </details>{% endif %}
+  {% if settings_options %}<details class="dd" id="ddSet">
     <summary class="{{ 'on' if active == 'settings' else '' }}">Settings<span class="car">&#9662;</span></summary>
     <div class="ddmenu">
       {% for key, label, about in settings_options %}
       <a href="/settings/{{ key }}" class="{{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
       {% endfor %}
     </div>
-  </details>
+  </details>{% endif %}
   {# Item Master dropdown: product list (item_master.py), new item form (item_create.py), button runs (run_history.py) #}
-  <details class="dd" id="ddItem">
+  {% if item_options %}<details class="dd" id="ddItem">
     <summary class="{{ 'on' if active == 'item' else '' }}">Item Master<span class="car">&#9662;</span></summary>
     <div class="ddmenu">
       {% for key, url, label in item_options %}
       <a href="{{ url }}" class="{{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
       {% endfor %}
     </div>
-  </details>
+  </details>{% endif %}
   {# Bundle dropdown (bundle.py BUNDLE_OPTIONS, 2026-11-12): Create bundle form - content added later #}
   {% if bundle_options %}
   <details class="dd" id="ddBundle">
@@ -347,8 +348,8 @@ NAV_HTML = """
     </div>
   </details>
   {% endif %}
-  {# CRM dropdown (orders.py CRM_OPTIONS; test 2026-12-15, production 2026-12-18): only for roles with "crm.view",
-     only the CRM pages already installed (orders.crm_menu) #}
+  {# CRM dropdown (orders.py CRM_OPTIONS; test 2026-12-15, production 2026-12-18): only the pages the role may see
+     (2026-12-31) and that are installed (orders.crm_menu) #}
   {% if crm_options %}
   <details class="dd" id="ddCrm">
     <summary class="{{ 'on' if active == 'crm' else '' }}">CRM<span class="car">&#9662;</span></summary>
@@ -361,7 +362,7 @@ NAV_HTML = """
   {% endif %}
   {# PHOTO EXTRACTOR (from test, 2026-12-14, user: "now i want to add this perfume extractor ... in production"):
      the extractor pages (extractor.py). /extractor/ opens the computer page; phones go to the camera app /extractor/m/
-     by themselves. Menu link only for roles with the 'extractor.use' tick (extractor.py refuses others). #}
+     by themselves. Menu link only for roles with the 'extractor.view' tick (extractor.py refuses others). #}
   {% if admin %}<a href="/extractor/" class="{{ 'on' if active == 'extractor' else '' }}">Photo extractor</a>{% endif %}
 </nav>
 <script>
@@ -425,15 +426,34 @@ SETTINGS_OPTIONS = [
 ]
 
 
+def shop_tab_permission(src):
+    """Permission of one tab of /competitors (2026-12-31): Competitor table, a competitor or a brands store."""
+    if src["key"] == "competitor":
+        return "competitor.view"
+    return "brandstore.view" if src.get("menu") == "brands" else "shops.view"
+
+
+def visible_settings():
+    """The Settings pages the role may open (2026-12-31)."""
+    return [o for o in SETTINGS_OPTIONS if can("users.manage" if o[0] in ("users", "roles") else "settings.view")]
+
+
+def visible_links(options):
+    """[(key, link, text)] without the pages the role may not open (rules: auth.PATH_PERMISSIONS)."""
+    from auth import allowed, needed_permission
+    return [o for o in options if allowed(needed_permission("GET", o[1])) and (o[1] != "/item-master/new" or can("items.create"))
+            and (o[1] != "/bundle/new" or can("bundles.create"))]
+
+
 def render_nav(active, cur_key, counts):
     """Menu bar HTML. active = 'competitor' / 'shop' / 'settings' / 'item' (Item Master)."""
     shops = [s["label"] for s in SOURCES if s["key"] != "competitor" and s.get("menu") != "brands"]
     print(f"[MENU] Building menu: active={active!r} current page={cur_key!r} | "
           f"Competitors dropdown has {len(shops)} shops: {', '.join(shops)}", flush=True)
     return render_template_string(NAV_HTML, active=active, cur_key=cur_key, counts=counts or {}, sources=SOURCES,
-                                  settings_options=SETTINGS_OPTIONS, item_options=ITEM_OPTIONS,
-                                  bundle_options=bundle.BUNDLE_OPTIONS if bundle else [], admin=can("extractor.use"),
-                                  crm_options=_crm_menu() if can("crm.view") else [])
+                                  settings_options=visible_settings(), item_options=visible_links(ITEM_OPTIONS),
+                                  bundle_options=visible_links(bundle.BUNDLE_OPTIONS) if bundle else [], admin=can("extractor.view"),
+                                  crm_options=visible_links(_crm_menu()))
 
 
 def _crm_menu():
@@ -1241,7 +1261,7 @@ HTML = """
       {% endif %}
     {% endfor %}
     {% if shown.n == 0 %}<div class="shop"><span class="gtin">{% if shown.out %}No competitor has this product in stock{% else %}No competitor has this product{% endif %}</span></div>{% endif %}
-    <div class="date">Updated {{ r.updated.strftime('%d %b, %H:%M') if r.updated else '' }}{% if can('items.edit') %} · <a href="/history?record={{ r.fi|urlencode }}" target="_blank" style="color:inherit;text-decoration:underline" title="Who changed this product, when, old and new value">History</a>{% endif %}</div>
+    <div class="date">Updated {{ r.updated.strftime('%d %b, %H:%M') if r.updated else '' }}{% if can('history.view') %} · <a href="/history?record={{ r.fi|urlencode }}" target="_blank" style="color:inherit;text-decoration:underline" title="Who changed this product, when, old and new value">History</a>{% endif %}</div>
     {# bottom row: "Show out of stock" (left, only when some are out of stock) + "Skip automatic price" (right) #}
     <div class="cardfoot">
     {% if shown.out %}
@@ -1563,6 +1583,10 @@ def last_new_products(cur, label):
 def competitors():
     tab = request.args.get("tab", "competitor")
     src = SOURCE_BY_KEY.get(tab, SOURCES[1])
+    if not can(shop_tab_permission(src)):                  # role management (2026-12-31): each kind of page has its tick
+        from auth import no_right_page
+        print(f"[ROLES] Refused: {g.get('user')} has no '{shop_tab_permission(src)}' for tab {src['key']}", flush=True)
+        return no_right_page(), 403
     q = request.args.get("q", "").strip()
     stock = request.args.get("stock", "").strip()
     brand = request.args.get("brand", "").strip()           # Brand filter (shop tabs)
@@ -1888,7 +1912,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
     <input id="perday" name="per_day" type="number" min="1" max="100" step="1" value="{{ daily.per_day }}" style="width:80px">
     <span class="pct">brands a day</span>
     {# QA FIX QA-9 (2026-12-18): Save only for roles that may change it; a refused / wrong save shows why #}
-    {% if can('settings.pricing') %}<button type="submit">Save</button>{% endif %}
+    {% if can('settings.automate') %}<button type="submit">Save</button>{% endif %}
   </form>
   {% if daily.saved %}<p class="ok">Saved (used from the next run).</p>{% endif %}
   {% if daily.error %}<p class="err">{{ daily.error }}</p>{% endif %}
@@ -1984,9 +2008,9 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
    Next SKU number is still only in the database (table brand_sku, brand_sku.py) #}
 {% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
 {# ---- Create new brand (admins): Brand name + SKU prefix -> POST /brand-sku/create (brand_sku.py checks both are new) ---- #}
-{% if can('items.edit') or can('items.create') %}
-{# Refresh all (brand_refresh.py) + Create new. 2026-12-19, user: "seperate options for create ,edit ,delete": Refresh = items.edit, Create new = items.create #}
-<div class="newbrand-bar">{% if can('items.edit') %}@@RF_TOP@@{% endif %}{% if can('items.create') %}<button type="button" class="newbrand-btn" id="nbopen" onclick="nbOpen()">Create new</button>{% endif %}</div>
+{% if can('brands.edit') or can('brands.create') %}
+{# Refresh all (brand_refresh.py) + Create new. 2026-12-19, user: "seperate options for create ,edit ,delete": Refresh = brands.edit, Create new = brands.create #}
+<div class="newbrand-bar">{% if can('brands.edit') %}@@RF_TOP@@{% endif %}{% if can('brands.create') %}<button type="button" class="newbrand-btn" id="nbopen" onclick="nbOpen()">Create new</button>{% endif %}</div>
 @@RF_MSG@@
 @@RF_JS@@
 <form class="newbrand" id="nbform" hidden onsubmit="nbSave(this); return false;">
@@ -2079,7 +2103,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
     <span class="n">{{ b.n }}</span>
     {# ticked = automatic. data-was = saved state, so only real changes are sent #}
     <input type="checkbox" class="apick" data-brand="{{ b.brand }}" data-was="{{ 1 if b.brand|lower in auto_set else 0 }}"
-           {% if b.brand|lower in auto_set %}checked{% endif %} title="Automatic price update">
+           {% if b.brand|lower in auto_set %}checked{% endif %}{% if not can('settings.automate') %} disabled{% endif %} title="Automatic price update">
   </div>
   {% else %}
   <div class="empty">No brands found{% if q %} for "{{ q }}"{% endif %}.</div>
@@ -2404,7 +2428,7 @@ def settings_page(key=None):
     nav_html = (render_nav("item", "im-brands", counts) if key == "brands"          # Brands sits under Item Master
                 else render_nav("settings", option[0] if option else None, counts))
     return render_template_string(SETTINGS_HTML, nav_html=nav_html,
-                                  nav_css=NAV_CSS, option=option, options=SETTINGS_OPTIONS, brands=brands, q=q, auto_set=auto_set, prefixes=prefixes,
+                                  nav_css=NAV_CSS, option=option, options=visible_settings(), brands=brands, q=q, auto_set=auto_set, prefixes=prefixes,
                                   discount_box=discount_box, orders_box=orders_box, error=request.args.get("error"),   # error = Users page messages
                                   daily=daily, users=users, admin=is_admin(), roles=roles, roles_box=roles_box,
                                   role_names={**dict(roles), "main_admin": "Super admin"},   # 2026-12-14, user: "instead of main admin change to super admin"
@@ -2551,7 +2575,7 @@ def daily_save():
     """Save RUN 1 brands per day (1 - 100)."""
     user = g.get("user") or "unknown"
     # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
-    if not can("settings.pricing"):   # role management (2026-12-11): was "admins only"
+    if not can("settings.automate"):   # role management (2026-12-11): was "admins only"
         print(f"[DAILY] Refused: {user} is not an admin", flush=True)
         # QA FIX QA-9 (2026-12-18, user: "fix QA-6 to QA-9"): say why nothing was saved (before: no message at all)
         return redirect("/settings/automate?daily_error=" + quote("Your role does not allow changing Run 1. Nothing was saved."))

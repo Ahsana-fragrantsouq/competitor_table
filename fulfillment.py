@@ -28,7 +28,7 @@ older than 60 days).
 A later message from Shopify / Amazon that still says "not shipped" does not undo it (keep_status, used by
 shopify_in.py and amazon_in.py).
 
-Who: permission crm.edit.
+Who: permission orders.edit.
 
 Where things are:
   SECTION 1  carriers     -> carrier_urls() (tracking links; the list itself is in order_settings.py)
@@ -414,19 +414,19 @@ def cancel_fulfillment(cur, b):
 @fulfillment_bp.post("/orders/edit-tracking")
 def order_edit_tracking():
     from crm_new import save
-    return save(edit_tracking, "crm.edit")
+    return save(edit_tracking, "orders.edit")
 
 
 @fulfillment_bp.post("/orders/cancel-fulfillment")
 def order_cancel_fulfillment():
     from crm_new import save
-    return save(cancel_fulfillment, "crm.edit")
+    return save(cancel_fulfillment, "orders.edit")
 
 
 @fulfillment_bp.post("/orders/fulfill")
 def order_fulfill():
     from crm_new import save                                  # permission check, database, error texts of the CRM forms
-    return save(fulfill, "crm.edit")
+    return save(fulfill, "orders.edit")
 
 
 # ============================================================ SECTION 4: the form in the order card (orders.py)
@@ -473,14 +473,14 @@ FORM_HTML = """
 {% if o.shipments %}<ul class="sent">
   {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ s.carrier or '' }}{% if s.tracking %} {{ track_links(s.track, not s.cancelled) }}{% elif not s.carrier %}no carrier or tracking number{% endif %}
     {%- for i in s['items'] %}{{ ' - ' if loop.first else ', ' }}{{ i.qty }} x {{ i.sku or i.title }}{% endfor %}</span>{% if s.cancelled %} - Cancelled{% endif %}{% if s.shopify %} - Shopify: {{ s.shopify }}{% endif %}
-    {% if can('crm.edit') and not s.cancelled and o.fulfillment_status != 'cancelled' %}<div class="acts">
+    {% if can('orders.edit') and not s.cancelled and o.fulfillment_status != 'cancelled' %}<div class="acts">
       {% if o.fulfillment_status in ('fulfilled', 'partial') %}<button type="button" class="act undo" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}">Cancel fulfillment</button>{% endif %}
       <button type="button" class="act edit" aria-expanded="false">Edit tracking</button>
       <form class="ship" data-url="/orders/edit-tracking" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}" autocomplete="off" hidden>
         {{ track_fields(s.tracking, s.carrier) }}
         <div class="end"><button type="button" class="plain cancel">Cancel</button><button type="submit" class="go">Save</button></div>
         <div class="said" role="status"></div></form></div>{% endif %}</li>{% endfor %}</ul>{% endif %}
-{% if can('crm.edit') and o.fulfillment_status in ('unfulfilled', 'partial') %}
+{% if can('orders.edit') and o.fulfillment_status in ('unfulfilled', 'partial') %}
 <button type="button" class="shipbtn" aria-expanded="false">Mark as fulfilled</button>
 <form class="ship" data-url="/orders/fulfill" data-id="{{ o.id }}" autocomplete="off" hidden>
   {% for l in o.lines if l.left %}<div class="it"><label><input type="checkbox" data-line="{{ l.id }}" checked>

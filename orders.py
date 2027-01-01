@@ -22,8 +22,8 @@ works on its own and the later steps only add their files.
 PRODUCTION (2026-12-31, user: "yes prepare the first four for live without notify customer"): Mark as fulfilled, Cancel
 order, shipping status colours + shipping mode and Settings -> Orders come from the test site.
 
-Who: permission crm.view = see the page, crm.edit = type a payment reference / Mark as fulfilled, crm.create = Create new order,
-crm.delete = Remove (Settings -> Role management; 2026-12-19, user: "seperate options for create ,edit ,delete").
+Who: permission orders.view = see the page, orders.edit = type a payment reference / Mark as fulfilled, orders.create = Create new order,
+orders.delete = Remove (Settings -> Role management; 2026-12-19, user: "seperate options for create ,edit ,delete").
 
 Where things are:
   SECTION 1  words          -> the names shown for each status
@@ -278,14 +278,14 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 </form>
 <div class="info inforow"><span><b>{{ '{:,}'.format(total) }}</b> order{{ '' if total == 1 else 's' }}, newest first.
   {% if q or channel or payment or shipping %}<a href="/orders">Show all</a>{% endif %}</span>
-  {% if can('crm.create') and has_page('crm_new') %}<a class="pbtn" href="/orders/new">+ Create new order</a>{% endif %}</div>
+  {% if can('orders.create') and has_page('crm_new') %}<a class="pbtn" href="/orders/new">+ Create new order</a>{% endif %}</div>
 
 {% for o in rows %}
 <div class="card">
   <div class="titlerow">
     <div><div class="title">Order {{ o.order_number or '(no number)' }}
         <span class="tag {{ o.ship_colour }}">{{ o.ship_word }}</span></div>
-      <div class="cust">{% if o.customer_id %}{% if has_page('customers') %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% else %}{{ o.customer or '(no name)' }}{% endif %}{% if o.phone %} · {{ o.phone }}{% endif %}{% else %}No customer{% endif %}</div></div>
+      <div class="cust">{% if o.customer_id %}{% if has_page('customers') and can('customers.view') %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% else %}{{ o.customer or '(no name)' }}{% endif %}{% if o.phone %} · {{ o.phone }}{% endif %}{% else %}No customer{% endif %}</div></div>
     <div class="total">{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}</div>
   </div>
   <div class="tags"><span class="tag">Sales channel: {{ o.channel }}</span>
@@ -300,7 +300,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
     <div><dt>Shipping carrier</dt><dd>{{ o.courier or '-' }}</dd></div>
     <div><dt>Tracking number</dt><dd>{% if o.track %}{{ track_links(o.track) }}{% else %}-{% endif %}</dd></div>
     <div><dt>Payment reference</dt><dd>
-      {% if can('crm.edit') %}<form class="ref" data-id="{{ o.id }}"><input name="reference" maxlength="200" autocomplete="off"
+      {% if can('orders.edit') %}<form class="ref" data-id="{{ o.id }}"><input name="reference" maxlength="200" autocomplete="off"
         aria-label="Payment reference of order {{ o.order_number or o.id }}" value="{{ o.payment_reference or '' }}"><button type="submit">Save</button></form>
         <div class="said" role="status"></div>
       {% else %}{{ o.payment_reference or '-' }}{% endif %}</dd></div>
@@ -308,7 +308,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
   """ + fulfillment.FORM_HTML + """
   {% if o.cancelled_here %}<p class="cust" style="margin-top:12px">Cancelled here by {{ o.cancelled_here.by }}{% if o.cancelled_here.shopify %} - Shopify: {{ o.cancelled_here.shopify }}{% endif %}</p>{% endif %}
   <div class="foot"><div class="btns">""" + order_cancel.BUTTON_HTML + """
-  {% if can('crm.delete') and has_page('crm_new') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
+  {% if can('orders.delete') and has_page('crm_new') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
     data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}</div>
   {% if o.lines %}
   <details class="items"><summary>{{ o.pieces }} item{{ '' if o.pieces == 1 else 's' }}</summary>
@@ -404,7 +404,7 @@ def save_payment_reference():
     """Body {"id": 12, "reference": "TAP-123"}. The design keeps it in sales.payments, which also needs a method, an
     amount and a date: a new row gets the order's payment mode (or 'unknown'), its total and its order date (same as
     the Airtable copy). An empty reference clears it."""
-    if not can("crm.edit"):
+    if not can("orders.edit"):
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     try:

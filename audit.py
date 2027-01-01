@@ -278,7 +278,7 @@ HIST_HTML = """<!doctype html><html><head><title>Change history - Item Master</t
 
 <div class="info"><b>{{ total }}</b> change{{ '' if total == 1 else 's' }}{% if record %} for <b>{{ record_name or record }}</b>
   · <a href="/history">show all</a>{% endif %}. Newest first, times are UTC. Old value in red, new value in green.
-  Prices changed by automatic pricing are in the <a href="/price-history">Automatic price history</a>.
+  {% if can('settings.pricing') %}Prices changed by automatic pricing are in the <a href="/price-history">Automatic price history</a>.{% endif %}
   {% if not ready %}<br><span class="err">The history table (ops.audit_log) is not in this database yet, so nothing is recorded.</span>{% endif %}</div>
 
 {% for r in rows %}
@@ -337,7 +337,7 @@ def _show(v):
 @audit_bp.route("/history")
 def history_page():
     """All recorded changes, newest first. Admins only."""
-    if not __import__("auth").can("items.edit"):   # role management (2026-12-11): was "admins only"
+    if not __import__("auth").can("history.view"):   # role management (2026-12-11): was "admins only"
         log(f"[AUDIT] page refused: {g.get('user')} is not an admin")
         return redirect("/competitors")
     import competitors_page                                  # here = no import loop

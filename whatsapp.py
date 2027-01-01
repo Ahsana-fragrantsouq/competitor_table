@@ -26,7 +26,7 @@ PRODUCTION (2026-12-22, user: "do whatsapp connection in production without inte
 errors"): the chats from the bot (SECTION 3, same code as the test site incl. QA fixes D2 + D6 of 2026-12-22).
 PRODUCTION (2027-01-01, user: "start customers from whatsapp in live"): names and details of customers (wa_names.py).
 
-Who: permission crm.view (Settings -> Role management).
+Who: permission whatsapp.view (Settings -> Role management).
 
 Where things are:
   SECTION 1  read messages -> find_messages() (search, interested products)
@@ -125,7 +125,7 @@ MESSAGES_HTML = TOP_HTML + """
   {% if q or customer is not none %}<a href="/whatsapp">Show all</a>{% endif %}</div>
 {% for m in rows %}
 <div class="card">
-  <div class="title"><a href="/customers/{{ m.customer_id }}">{{ m.customer or '(no name)' }}</a></div>
+  <div class="title">{% if can('customers.view') %}<a href="/customers/{{ m.customer_id }}">{{ m.customer or '(no name)' }}</a>{% else %}{{ m.customer or '(no name)' }}{% endif %}</div>
   {% if m.phone %}<div class="cust">{{ m.phone }}</div>{% endif %}
   <dl class="facts" style="margin-top:12px">
     <div><dt>Last communicated date</dt><dd>{{ m.last_day.strftime('%d %b %Y') if m.last_day else '-' }}</dd></div>

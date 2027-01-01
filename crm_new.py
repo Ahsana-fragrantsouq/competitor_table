@@ -17,8 +17,8 @@ N-2 ... until Airtable's Order # was joined. Orders still called N-... get a pla
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
 
-Who: permission crm.create = Create new order / customer, crm.delete = Remove, crm.edit = Edit name (Settings -> Role management;
-2026-12-19, user: "seperate options for create ,edit ,delete", was crm.edit for all).
+Who: permission orders.create / customers.create = Create new, orders.delete / customers.delete = Remove, customers.edit = Edit name (Settings -> Role management;
+2026-12-19, user: "seperate options for create ,edit ,delete", one permission for all before).
 
 Where things are:
   SECTION 1  small helpers  -> text, money, errors, save()
@@ -274,7 +274,7 @@ def add_customer(cur, b):
 
 @crm_new_bp.post("/customers/new")
 def customer_save():
-    return save(add_customer, "crm.create")
+    return save(add_customer, "customers.create")
 
 
 def remove_customer(cur, b):
@@ -304,7 +304,7 @@ def remove_customer(cur, b):
 
 @crm_new_bp.post("/customers/remove")
 def customer_remove():
-    return save(remove_customer, "crm.delete")
+    return save(remove_customer, "customers.delete")
 
 
 def rename_customer(cur, b):
@@ -328,7 +328,7 @@ def rename_customer(cur, b):
 
 @crm_new_bp.post("/customers/name")
 def customer_rename():
-    return save(rename_customer, "crm.edit")
+    return save(rename_customer, "customers.edit")
 
 
 # ============================================================ SECTION 3: new order
@@ -339,7 +339,7 @@ ORDER_HTML = TOP_HTML + FORM_CSS + """
   <div id="cust" hidden><b id="custname"></b> &nbsp; <button type="button" class="x" id="change">Change</button></div>
   <div class="find" id="custfind"><label class="lab">Search name or phone<input id="cq" autocomplete="off"></label>
     <div class="hits" id="chits"></div>
-    <p class="cust">Not in the list? <a href="/customers/new?for=order">Create new customer</a></p></div>
+    {% if can('customers.create') %}<p class="cust">Not in the list? <a href="/customers/new?for=order">Create new customer</a></p>{% endif %}</div>
 </div>
 <div class="card"><h2>Products *</h2>
   <div class="find"><label class="lab">Search SKU, product or bundle<input id="pq" autocomplete="off"></label>
@@ -589,7 +589,7 @@ def add_order(cur, b):
 
 @crm_new_bp.post("/orders/new")
 def order_save():
-    return save(add_order, "crm.create")
+    return save(add_order, "orders.create")
 
 
 def remove_order(cur, b):
@@ -619,7 +619,7 @@ def remove_order(cur, b):
 
 @crm_new_bp.post("/orders/remove")
 def order_remove():
-    return save(remove_order, "crm.delete")
+    return save(remove_order, "orders.delete")
 
 
 def init(connect):

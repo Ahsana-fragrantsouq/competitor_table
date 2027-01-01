@@ -243,11 +243,18 @@ def t_price_gaps(a):
     return {"mode": mode, "total_matching": total, "shown": len(rows), "products": _clean(rows)}
 
 
+def _may_see(menu):
+    """2027-01-01: may the person see this kind of shop? (ticks Competitors / Brands Store; key address: all, as before)"""
+    return not g.get("mcp_user") or ("brandstore.view" if menu == "brands" else "shops.view") in (g.get("mcp_perms") or ())
+
+
 def t_list_shops(a):
     conn, cur = ro_cursor()
     out = []
     try:
         for key, label, table, cols, menu in _shops():
+            if not _may_see(menu):
+                continue
             cur.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (table,))
             if not cur.fetchone()["ok"]:
                 continue
@@ -266,7 +273,9 @@ def t_search_shop(a):
     shop = next((s for s in _shops() if want in (s[0].lower(), s[1].lower())), None)
     if not shop:
         return {"error": f"unknown shop '{a.get('shop')}' - use list_shops for the keys / names"}
-    key, label, table, cols, _ = shop
+    key, label, table, cols, menu = shop
+    if not _may_see(menu):
+        return {"error": f"your role does not allow the product list of {label}"}
     fields = [(n, cols.get(n)) for n in ("name", "brand", "price", "stock", "volume", "gtin", "url", "updated")]
     sel = ", ".join(f"{sql} AS {n}" for n, sql in fields if sql)
     words = _words(a.get("query"))
@@ -570,8 +579,11 @@ if MCP_WRITE:
 # 2026-12-16: permission (Settings -> Role management) a signed-in person needs per tool = same as the website button / page.
 # Only decides what Claude is offered; the website button checks it again. Not in the list = nobody who signed in.
 TOOL_PERMISSION = {
-    **{n: "competitor.view" for n in ("search_products", "get_product", "price_gaps", "list_shops", "search_shop",
-                                      "run_status")},
+    **{n: "competitor.view" for n in ("search_products", "get_product", "price_gaps")},
+    # 2027-01-01 (user: "start role management in live"): own ticks for Competitors, Brands Store and Settings, like the
+    # website. Several = one of them is enough; each shop is checked again in the tool (_may_see).
+    "list_shops": ("shops.view", "brandstore.view"), "search_shop": ("shops.view", "brandstore.view"),
+    "run_status": "settings.view",
     # PRODUCTION (2026-12-19, user: "seperate options for create ,edit ,delete"): same ticks as the website
     "list_bundles": "bundles.view", "create_bundle": "bundles.create", "update_bundle": "bundles.edit",
     "delete_bundle": "bundles.delete",
@@ -587,7 +599,8 @@ def _tool_allowed(name):
     only what the person's role allows right now."""
     if not g.get("mcp_user"):
         return name not in mcp_tools.PERMISSION
-    return TOOL_PERMISSION.get(name) in (g.get("mcp_perms") or ())
+    need = TOOL_PERMISSION.get(name) or ()
+    return any(p in (g.get("mcp_perms") or ()) for p in ((need,) if isinstance(need, str) else need))
 
 
 # ============================================================ SECTION 4: JSON-RPC over HTTP (Streamable HTTP, JSON only)

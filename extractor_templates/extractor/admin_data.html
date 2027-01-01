@@ -101,8 +101,8 @@ the "Full reset" JS block further down.
 {% macro render_table(rows, columns, labels, table_name) %}
   {% if rows %}
   <div class="table-actions">
-    <button onclick="deleteSelected('{{ table_name }}')">Delete selected</button>
-    {% if table_name == 'master_table' %}
+    {% if can('extractor.delete') %}<button onclick="deleteSelected('{{ table_name }}')">Delete selected</button>{% endif %}
+    {% if table_name == 'master_table' and can('extractor.edit') %}
     <button onclick="updateSkus()">Update SKUs</button>
     {% endif %}
     <div id="status-{{ table_name }}" class="status-msg"></div>
@@ -124,14 +124,15 @@ the "Full reset" JS block further down.
           {% if c == 'image_url' %}
             <td>{% if row[c] %}<a href="{{ row[c] }}" target="_blank">View photo</a>{% endif %}</td>
           {% elif c == 'sku' and table_name == 'master_table' %}
-            <td><input type="text" class="sku-input" data-id="{{ row.id }}" data-original="{{ row[c] if row[c] is not none else '' }}" value="{{ row[c] if row[c] is not none else '' }}"></td>
+            <td><input type="text" class="sku-input"{% if not can('extractor.edit') %} readonly{% endif %} data-id="{{ row.id }}" data-original="{{ row[c] if row[c] is not none else '' }}" value="{{ row[c] if row[c] is not none else '' }}"></td>
           {% else %}
             <td class="cell-{{ c }}">{{ row[c] if row[c] is not none else '' }}</td>
           {% endif %}
         {% endfor %}
         {% if table_name == 'master_table' %}
           <td>
-            {% if not row.sku %}
+            {% if not row.sku and not can('extractor.edit') %}
+            {% elif not row.sku %}
             <button class="save-airtable-btn"
               onclick="openSkuPopup(this)"
               data-id="{{ row.id }}"
