@@ -46,6 +46,7 @@ import psycopg2.extras
 from flask import Blueprint, jsonify, request
 
 import audit
+import order_to_shopify
 from fulfillment import keep_status, keep_tracking
 
 shopify_in_bp = Blueprint("shopify_in", __name__)
@@ -248,6 +249,14 @@ def save_order(cur, o):
     cur.execute("SELECT id, raw, " + ", ".join(SAVED) + """ FROM sales.orders
                     WHERE channel_code = %s AND external_order_id = %s FOR UPDATE""", (CHANNEL, ext))
     old = cur.fetchone()
+    key = str(o.get("source_identifier") or "")
+    if old is None and order_to_shopify.KEY.fullmatch(key):
+        # PRODUCTION (2027-01-01, order_to_shopify.py): made with "Also create in Shopify" and perhaps being saved right now:
+        # wait for that, then look again, so the order is never in the list twice
+        order_to_shopify.lock(cur, key)
+        cur.execute("SELECT id, raw, " + ", ".join(SAVED) + """ FROM sales.orders
+                        WHERE channel_code = %s AND external_order_id = %s FOR UPDATE""", (CHANNEL, ext))
+        old = cur.fetchone()
     if old is None:
         cur.execute("""SELECT 1 FROM ops.audit_log WHERE table_name = 'sales.orders' AND action = 'delete'
                           AND old_values->>'external_order_id' = %s LIMIT 1""", (ext,))
