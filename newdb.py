@@ -2992,12 +2992,17 @@ def copy_customers(cur, report, customers, channel, with_orders=()):
         keep[rid] = row
     crow = [(r["name"], r["phone"], r["phone2"], r["email"], r["address"], r["country"], r["channel"], r["tags"],
              r["points"], r["notes"], rid, r["created"]) for rid, r in keep.items()]
+    # 2026-12-31 (user: "add edit customer name option in customers"): a name changed on the website stays as it is
     got = psycopg2.extras.execute_values(cur, """
         INSERT INTO crm.customers (name, phone_e164, phone2_e164, email, address_line, country_code,
                                    acquired_channel, tags, loyalty_points, notes, airtable_id, created_at, created_by)
         VALUES %s
         ON CONFLICT (airtable_id) DO UPDATE SET
-          name = EXCLUDED.name, phone_e164 = EXCLUDED.phone_e164, phone2_e164 = EXCLUDED.phone2_e164,
+          name = CASE WHEN crm.customers.id::text IN (SELECT a.record_id FROM ops.audit_log a
+                                                       WHERE a.table_name = 'crm.customers' AND a.action = 'update'
+                                                         AND a.new_values->>'name' IS NOT NULL)
+                      THEN crm.customers.name ELSE EXCLUDED.name END,
+          phone_e164 = EXCLUDED.phone_e164, phone2_e164 = EXCLUDED.phone2_e164,
           email = EXCLUDED.email, address_line = EXCLUDED.address_line, country_code = EXCLUDED.country_code,
           acquired_channel = EXCLUDED.acquired_channel, tags = EXCLUDED.tags,
           loyalty_points = EXCLUDED.loyalty_points, notes = EXCLUDED.notes

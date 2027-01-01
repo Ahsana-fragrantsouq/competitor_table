@@ -17,12 +17,12 @@ N-2 ... until Airtable's Order # was joined. Orders still called N-... get a pla
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
 
-Who: permission crm.create = Create new order / customer, crm.delete = Remove (Settings -> Role management;
+Who: permission crm.create = Create new order / customer, crm.delete = Remove, crm.edit = Edit name (Settings -> Role management;
 2026-12-19, user: "seperate options for create ,edit ,delete", was crm.edit for all).
 
 Where things are:
   SECTION 1  small helpers  -> text, money, errors, save()
-  SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new, POST /customers/remove
+  SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new, POST /customers/remove, POST /customers/name
   SECTION 3  new order      -> ORDER_HTML, GET + POST /orders/new, POST /orders/remove, GET /orders/find (search)
 """
 
@@ -305,6 +305,30 @@ def remove_customer(cur, b):
 @crm_new_bp.post("/customers/remove")
 def customer_remove():
     return save(remove_customer, "crm.delete")
+
+
+def rename_customer(cur, b):
+    """"Edit name" on the Customers page (2026-12-31, user: "add edit customer name option in customers.first do in test").
+    Only the name in our database changes, not in Shopify / Airtable. The Change history row also tells the Airtable copy
+    to keep this name (newdb.copy_customers), so without that row nothing is saved."""
+    cid, name = whole(b.get("id")), " ".join((txt(b, "name") or "").split())
+    if not name:
+        raise Wrong("Please type the customer name.")
+    cur.execute("SELECT name FROM crm.customers WHERE id = %s FOR UPDATE", (cid,))
+    r = cur.fetchone()
+    if not r:
+        raise Wrong("This customer is not in the list any more. Please refresh the page.")
+    if name != r["name"]:
+        cur.execute("UPDATE crm.customers SET name = %s, updated_at = now() WHERE id = %s", (name, cid))
+        if not audit.write(cur, "crm.customers", cid, {"name": r["name"]}, {"name": name}):
+            raise Wrong("The change history could not be written, so the name was not changed. Please try again.")
+        log(f"[CRM-NEW] {g.get('user')} changed the name of customer {cid}")
+    return {"id": cid, "name": name}
+
+
+@crm_new_bp.post("/customers/name")
+def customer_rename():
+    return save(rename_customer, "crm.edit")
 
 
 # ============================================================ SECTION 3: new order
