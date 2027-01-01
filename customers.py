@@ -17,6 +17,8 @@ the list and on the details page; saved by crm_new.py (POST /customers/name). Co
 A customer without orders shows "0 orders" (2027-01-01, user: "for the customers from whatsapp if they have no orders
 show zero orders").
 Edit name: PRODUCTION 2027-01-01 (user: "now do these changes in live step by step"), same code as the test site.
+"Edit number" (PRODUCTION 2027-01-01, user: "it is working in test, prepare it for live"): next to the WhatsApp number, for
+both numbers; saved by crm_new.py (POST /customers/number), which also checks that a number is complete. customers.edit.
 
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
@@ -133,7 +135,7 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 {{ nav_html|safe }}
 {% macro facts(c) %}
   <dl class="facts">
-    <div><dt>WhatsApp no</dt><dd>{{ c.phone or '-' }}</dd></div>
+    <div><dt>WhatsApp no</dt><dd>{{ c.phone or '-' }}{% if can('customers.edit') %} <button type="button" class="editname editphone" aria-label="Edit number of {{ c.name or '(no name)' }}">Edit number</button>{% endif %}</dd></div>
     <div><dt>Contact number 2</dt><dd>{{ c.phone2 or '-' }}</dd></div>
     <div><dt>Mail id</dt><dd>{{ c.email or '-' }}</dd></div>
     <div><dt>Acquired sales channel</dt><dd>{{ c.acquired or '-' }}</dd></div>
@@ -143,6 +145,11 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
     <div><dt>Address</dt><dd>{{ c.address or '-' }}</dd></div>
     {% if c.notes %}<div><dt>Notes</dt><dd>{{ c.notes }}</dd></div>{% endif %}
   </dl>
+  {% if can('customers.edit') %}<form class="phoneform" data-id="{{ c.id }}" hidden>
+    <label>WhatsApp no<input name="phone" maxlength="30" inputmode="tel" autocomplete="off" value="{{ c.phone or '' }}" placeholder="050 123 4567 or +91..."></label>
+    <label>Contact number 2<input name="phone2" maxlength="30" inputmode="tel" autocomplete="off" value="{{ c.phone2 or '' }}"></label>
+    <div class="ref"><button type="submit">Save</button><button type="button" class="stop">Cancel</button></div>
+    <div class="said" role="status"></div></form>{% endif %}
 {% endmacro %}
 """
 
@@ -159,11 +166,40 @@ NAME_HTML = """
  .namebox{min-width:0;flex:1 1 300px} .nameshow{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
  .editname{background:none;border:0;color:var(--gold);font-size:14px;padding:4px 0;cursor:pointer;white-space:nowrap}
  .editname:hover{text-decoration:underline} .nameform{max-width:520px} .nameform button{min-height:36px}
- .nameshow[hidden],.nameform[hidden]{display:none}
+ .nameshow[hidden],.nameform[hidden],.phoneform[hidden]{display:none}
+ .phoneform{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 12px;margin-top:12px} .phoneform .said{flex-basis:100%}
+ .phoneform label{color:var(--muted);font-size:13px;flex:0 1 240px} .phoneform .ref button{min-height:40px}
+ .phoneform input{display:block;width:100%;box-sizing:border-box;margin-top:4px;min-height:40px;background:var(--bg);color:var(--text);
+   border:1px solid var(--line);border-radius:8px;padding:0 10px;font-size:15px}
 </style>
 """
 NAME_JS = """
 <script>
+  document.querySelectorAll(".phoneform").forEach(function (form) {     // Edit number (crm_new.py, 2027-01-01)
+    var open = form.parentNode.querySelector(".editphone"), said = form.querySelector(".said"), input = form.elements.phone,
+        save = form.querySelector("[type=submit]"), stop = form.querySelector(".stop");
+    function edit(on) {
+      form.hidden = !on; open.hidden = on; said.className = "said"; said.textContent = "";
+      if (on) { form.reset(); input.focus(); input.select(); } else open.focus();
+    }
+    function bad(t) { said.className = "said bad"; said.textContent = t; save.disabled = stop.disabled = false; }
+    function send(confirmed) {
+      save.disabled = stop.disabled = true; said.className = "said"; said.textContent = "Saving...";
+      fetch("/customers/number", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(
+              {id: form.dataset.id, phone: input.value, phone2: form.elements.phone2.value, confirmed: confirmed})})
+        .then(function (r) { return r.json(); })
+        .then(function (x) {
+          if (x.confirm) { if (confirm(x.confirm + "\\n\\nOK = save anyway, Cancel = do not save")) send("1"); else bad("Not saved."); return; }
+          if (!x.ok) throw new Error(x.error);
+          location.reload();
+        })
+        .catch(function (x) { bad("Not saved: " + x.message); });
+    }
+    open.onclick = function () { edit(true); };
+    stop.onclick = function () { edit(false); };
+    form.onkeydown = function (e) { if (e.key === "Escape" && !save.disabled) edit(false); };
+    form.onsubmit = function (e) { e.preventDefault(); send(""); };
+  });
   document.querySelectorAll(".namebox").forEach(function (box) {         // Edit name (crm_new.py, 2026-12-31)
     var open = box.querySelector(".editname"); if (!open) return;
     var shown = box.querySelector(".nameshow"), form = box.querySelector(".nameform"), said = box.querySelector(".said"),

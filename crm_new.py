@@ -19,12 +19,12 @@ N-2 ... until Airtable's Order # was joined. Orders still called N-... get a pla
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
 
-Who: permission orders.create / customers.create = Create new, orders.delete / customers.delete = Remove, customers.edit = Edit name (Settings -> Role management;
+Who: permission orders.create / customers.create = Create new, orders.delete / customers.delete = Remove, customers.edit = Edit name, Edit number (Settings -> Role management;
 2026-12-19, user: "seperate options for create ,edit ,delete", one permission for all before).
 
 Where things are:
   SECTION 1  small helpers  -> text, money, errors, save()
-  SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new, POST /customers/remove, POST /customers/name
+  SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new, POST /customers/remove, POST /customers/name + /number
   SECTION 3  new order      -> ORDER_HTML, GET + POST /orders/new, POST /orders/remove, GET /orders/find (search)
 """
 
@@ -218,24 +218,50 @@ def customer_form():
         conn.close()
 
 
-def add_customer(cur, b):
-    from newdb import phone_e164                                  # the same reading of numbers as the Airtable copy
+# PRODUCTION (2027-01-01, user: "for phone numbers cant we do anything for this error" + "yes build number check and edit number
+# in test"): 9744089283 typed without +91 was saved as the Qatar number +974 4089283 and Shopify refused it ("Phone is invalid").
+# country code -> (country, the digits after the code). Other countries: only the general length (newdb.phone_e164).
+NUMBERS = {"971": ("UAE", r"5\d{8}|[234679]\d{7}"), "974": ("Qatar", r"\d{8}"), "965": ("Kuwait", r"\d{8}"),
+           "968": ("Oman", r"\d{8}"), "973": ("Bahrain", r"\d{8}"), "966": ("Saudi Arabia", r"\d{9}"), "91": ("India", r"\d{10}")}
 
-    def phone(key, what):
-        raw = txt(b, key, 30)
-        p = phone_e164(raw)
-        if raw and not p:
-            raise Wrong(f"{what} cannot be read. Write it like 050 123 4567, or with + and the country code.")
+
+def read_number(b, key, what, old=None):
+    """A phone number typed in a form -> +971501234567, None when empty; a clear text when it is not a full number.
+    Only for numbers typed here: orders, WhatsApp and the Airtable copy keep reading numbers as before."""
+    from newdb import ARABIC_DIGITS, phone_e164                   # the same reading of numbers as the Airtable copy
+    raw = txt(b, key, 30)
+    p = phone_e164(raw)
+    if not raw or raw == old:                                     # not changed: an old number is not checked again
         return p
+    typed = raw.translate(ARABIC_DIGITS)
+    digits = re.sub(r"\D", "", typed)
+    like = f"+91 {digits[:5]} {digits[5:]}" if re.fullmatch(r"[6-9]\d{9}", digits) else "+91 98765 43210"
+    help_ = f"For a number outside the UAE type + and the country code, for example {like} (India)."
+    if not p:
+        raise Wrong(f"{what} cannot be read. Write it like 050 123 4567. {help_}")
+    if p == "+" + digits and len(digits) <= 10 and not typed.startswith(("+", "00")):
+        raise Wrong(f"{what} {raw} has no country code. {help_}")
+    for code, (country, rest) in NUMBERS.items():
+        if p.startswith("+" + code) and not re.fullmatch(rest, p[len(code) + 1:]):
+            raise Wrong(f"{what} {p} is not a full {country} number. Please check the digits. {help_}")
+    return p
+
+
+def number_is_free(cur, p, cid=None):
+    """One WhatsApp number = one customer."""
+    cur.execute("SELECT name FROM crm.customers WHERE phone_e164 = %s AND id IS DISTINCT FROM %s", (p, cid))
+    r = cur.fetchone()
+    if r:
+        raise Wrong(f"{p} already belongs to the customer {r['name'] or '(no name)'}.")
+
+
+def add_customer(cur, b):
     name = txt(b, "name")
     if not name:
         raise Wrong("Please type the customer name.")
-    p1, p2 = phone("phone", "WhatsApp no"), phone("phone2", "Contact number 2")
+    p1, p2 = read_number(b, "phone", "WhatsApp no"), read_number(b, "phone2", "Contact number 2")
     if p1:
-        cur.execute("SELECT name FROM crm.customers WHERE phone_e164 = %s", (p1,))
-        r = cur.fetchone()
-        if r:
-            raise Wrong(f"{p1} already belongs to the customer {r['name'] or '(no name)'}.")
+        number_is_free(cur, p1)
     email = txt(b, "email")
     if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise Wrong("Mail id is not a correct email address.")
@@ -334,6 +360,41 @@ def rename_customer(cur, b):
 @crm_new_bp.post("/customers/name")
 def customer_rename():
     return save(rename_customer, "customers.edit")
+
+
+def change_number(cur, b):
+    """"Edit number" on the Customers page (2027-01-01, user: "yes build number check and edit number in test"): WhatsApp no and
+    Contact number 2. Only in our database, not in Shopify / Airtable. As with the name, the Change history row tells the
+    Airtable copy to keep these numbers (newdb.copy_customers), so without that row nothing is saved."""
+    cid = whole(b.get("id"))
+    cur.execute("SELECT name, phone_e164, phone2_e164 FROM crm.customers WHERE id = %s FOR UPDATE", (cid,))
+    r = cur.fetchone()
+    if not r:
+        raise Wrong("This customer is not in the list any more. Please refresh the page.")
+    old = {k: r[k] for k in ("phone_e164", "phone2_e164")}
+    new = {"phone_e164": read_number(b, "phone", "WhatsApp no", old["phone_e164"]),
+           "phone2_e164": read_number(b, "phone2", "Contact number 2", old["phone2_e164"])}
+    if new == old:
+        return {"id": cid}
+    if new["phone_e164"] != old["phone_e164"]:
+        if new["phone_e164"]:
+            number_is_free(cur, new["phone_e164"], cid)
+        # the WhatsApp bot finds the customer by number: a new message from the old one would make a second customer
+        cur.execute("SELECT 1 FROM crm.leads WHERE customer_id = %s AND source = 'whatsapp' LIMIT 1", (cid,))
+        if old["phone_e164"] and old["phone_e164"] != new["phone2_e164"] and cur.fetchone() and str(b.get("confirmed")) != "1":
+            raise AskFirst(f"{r['name'] or 'This customer'} has written on WhatsApp from {old['phone_e164']}. A new message from that "
+                           "number will make a new customer. (To keep it, type it as Contact number 2.)")
+    cur.execute("UPDATE crm.customers SET phone_e164 = %s, phone2_e164 = %s, updated_at = now() WHERE id = %s",
+                (new["phone_e164"], new["phone2_e164"], cid))
+    if not audit.write(cur, "crm.customers", cid, old, new):
+        raise Wrong("The change history could not be written, so the number was not changed. Please try again.")
+    log(f"[CRM-NEW] {g.get('user')} changed the number of customer {cid}")
+    return {"id": cid}
+
+
+@crm_new_bp.post("/customers/number")
+def customer_number():
+    return save(change_number, "customers.edit")
 
 
 # ============================================================ SECTION 3: new order
