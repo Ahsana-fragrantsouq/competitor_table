@@ -10,14 +10,17 @@ On the list (2026-12-17, user: "in customers add chat link (by clicking that ope
 now while clicking customer name opens order history change that to clicking order history link"): the name is plain text,
 "Order history" opens /customers/<id>, "Chat" opens the customer's card on the WhatsApp messages page. A customer without
 orders / without WhatsApp messages does not get that link.
-"Create new customer" opens crm_new.py (2026-12-17). Customers from Airtable cannot be changed here: copying from
-Airtable again writes over their details.
+"Create new customer" opens crm_new.py (2026-12-17). Other details of customers from Airtable cannot be changed here:
+copying from Airtable again writes over them.
+"Edit name" (2026-12-31, user: "add edit customer name option in customers.first do in test"): button next to the name on
+the list and on the details page; saved by crm_new.py (POST /customers/name). Copying from Airtable keeps a changed name.
+Edit name: PRODUCTION 2027-01-01 (user: "now do these changes in live step by step"), same code as the test site.
 
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
 step 3 = WhatsApp messages). Same code as the test site.
 The "Chat" link is only shown when the WhatsApp messages page is installed (orders.has_page, step 3).
 
-Who: permission crm.view (Settings -> Role management).
+Who: permission crm.view (Settings -> Role management); Edit name = crm.edit.
 
 Where things are:
   SECTION 1  read customers -> find_customers() (search, 2 filters), one_customer() (details + order history)
@@ -141,7 +144,50 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 {% endmacro %}
 """
 
-LIST_HTML = TOP_HTML + """
+# "Edit name" next to the customer's name (2026-12-31, user: "add edit customer name option in customers.first do in
+# test"): the name becomes a text box with Save / Cancel. Only for roles with crm.edit. List page and details page.
+NAME_HTML = """
+{% macro name_box(c) %}<div class="namebox" data-id="{{ c.id }}">
+  <div class="nameshow"><span class="title">{{ c.name or '(no name)' }}</span>
+    {% if can('crm.edit') %}<button type="button" class="editname" aria-label="Edit name of {{ c.name or '(no name)' }}">Edit name</button>{% endif %}</div>
+  {% if can('crm.edit') %}<form class="ref nameform" hidden><input name="name" maxlength="200" autocomplete="off" required
+      aria-label="Customer name" value="{{ c.name or '' }}"><button type="submit">Save</button><button type="button" class="stop">Cancel</button></form>
+  <div class="said" role="status"></div>{% endif %}</div>{% endmacro %}
+<style>
+ .namebox{min-width:0;flex:1 1 300px} .nameshow{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
+ .editname{background:none;border:0;color:var(--gold);font-size:14px;padding:4px 0;cursor:pointer;white-space:nowrap}
+ .editname:hover{text-decoration:underline} .nameform{max-width:520px} .nameform button{min-height:36px}
+ .nameshow[hidden],.nameform[hidden]{display:none}
+</style>
+"""
+NAME_JS = """
+<script>
+  document.querySelectorAll(".namebox").forEach(function (box) {         // Edit name (crm_new.py, 2026-12-31)
+    var open = box.querySelector(".editname"); if (!open) return;
+    var shown = box.querySelector(".nameshow"), form = box.querySelector(".nameform"), said = box.querySelector(".said"),
+        input = form.elements.name, save = form.querySelector("[type=submit]"), stop = form.querySelector(".stop");
+    function edit(on) {
+      shown.hidden = on; form.hidden = !on; said.className = "said"; said.textContent = "";
+      if (on) { input.value = input.defaultValue; input.focus(); input.select(); } else open.focus();
+    }
+    open.onclick = function () { edit(true); };
+    stop.onclick = function () { edit(false); };
+    input.onkeydown = function (e) { if (e.key === "Escape" && !save.disabled) edit(false); };
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      save.disabled = stop.disabled = true; said.className = "said"; said.textContent = "Saving...";
+      fetch("/customers/name", {method: "POST", headers: {"Content-Type": "application/json"},
+                                body: JSON.stringify({id: box.dataset.id, name: input.value})})
+        .then(function (r) { return r.json(); })
+        .then(function (x) { if (!x.ok) throw new Error(x.error); location.reload(); })
+        .catch(function (x) { said.className = "said bad"; said.textContent = "Not saved: " + x.message;
+                              save.disabled = stop.disabled = false; });
+    };
+  });
+</script>
+"""
+
+LIST_HTML = TOP_HTML + NAME_HTML + """
 <style>/* 2026-12-17, user (screenshots): links at the bottom of the card, Chat on the right (beside Remove) */
  .links{display:flex;align-items:center;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}
  .links .right{display:flex;align-items:center;gap:20px;margin-left:auto}</style>
@@ -161,7 +207,7 @@ LIST_HTML = TOP_HTML + """
   {% if can('crm.create') %}<a class="pbtn" href="/customers/new">+ Create new customer</a>{% endif %}</div>
 {% for c in rows %}
 <div class="card">
-  <div class="titlerow"><div class="title">{{ c.name or '(no name)' }}</div>
+  <div class="titlerow">{{ name_box(c) }}
     <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}No orders{% endif %}</div></div>
   {{ facts(c) }}
   {% if c.orders or (c.has_chat and has_page('whatsapp')) or can('crm.delete') %}<div class="links">
@@ -191,7 +237,7 @@ LIST_HTML = TOP_HTML + """
         .catch(function (x) { alert("Not removed: " + x.message); b.disabled = false; b.textContent = "Remove"; });
     };
   });
-</script>
+</script>""" + NAME_JS + """
 </div></body></html>"""
 
 
@@ -229,10 +275,10 @@ def customers_page():
 
 
 # ============================================================ SECTION 3: details page
-ONE_HTML = TOP_HTML + """
+ONE_HTML = TOP_HTML + NAME_HTML + """
 <div class="info"><a href="/customers">← All customers</a></div>
 {% if not c %}<div class="empty">This customer does not exist.</div>{% else %}
-<div class="card">{{ facts(c) }}</div>
+<div class="card"><div class="titlerow">{{ name_box(c) }}</div>{{ facts(c) }}</div>
 <h2>Order history ({{ orders|length }})</h2>
 {% for o in orders %}
 <div class="card">
@@ -247,7 +293,7 @@ ONE_HTML = TOP_HTML + """
   {% for qty, name in o['items'] or [] %}<div>{{ qty }} × {{ name }}</div>{% else %}<div class="cust">No order lines in Airtable.</div>{% endfor %}
 </div>
 {% else %}<div class="empty">No orders.</div>
-{% endfor %}{% endif %}
+{% endfor %}{% endif %}""" + NAME_JS + """
 </div></body></html>"""
 
 
