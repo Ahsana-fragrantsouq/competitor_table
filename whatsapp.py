@@ -24,13 +24,20 @@ part in this (user, same day: "without depending airtable work directly in test 
 PRODUCTION (2026-12-18, user: "yes start stage 3 whatsapp messages"): step 3 of the CRM on the live site.
 PRODUCTION (2026-12-22, user: "do whatsapp connection in production without interfering others works and making any
 errors"): the chats from the bot (SECTION 3, same code as the test site incl. QA fixes D2 + D6 of 2026-12-22).
+PRODUCTION (2027-01-01, user: "start customers from whatsapp in live"): names and details of customers (wa_names.py).
 
 Who: permission crm.view (Settings -> Role management).
 
 Where things are:
   SECTION 1  read messages -> find_messages() (search, interested products)
   SECTION 2  page          -> MESSAGES_HTML, GET /whatsapp
-  SECTION 3  from the bot  -> save_chat(), POST /whatsapp/incoming (header X-Run-Secret = RUN_SECRET)
+  SECTION 3  from the bot  -> save_chat(), add_details(), POST /whatsapp/incoming (header X-Run-Secret = RUN_SECRET)
+  SECTION 4  names         -> /whatsapp-names/test and /run (?secret=RUN_SECRET): customer names out of the saved chats
+Customer names (2026-12-31, user: "add customer names from whatsapp messages to customers do in test first"): a customer
+without a real name (Unknown, phone number, a dot ...) gets the name from WhatsApp or from the chats; rules: wa_names.py.
+New customers (same day, user: "whenever new messages come if the customer is not there in customers then automatically add
+there with other available details"): made with name, WhatsApp no and acquired sales channel WhatsApp; the address, mail id
+and contact number 2 are added when the customer gives them in a chat.
 The look is CRM_CSS in orders.py, the top of the page TOP_HTML / show() in customers.py.
 """
 
@@ -44,6 +51,7 @@ import psycopg2.extras
 from flask import Blueprint, g, jsonify, request
 
 import audit
+import wa_names
 import wa_products
 import wa_repeats
 from customers import TOP_HTML, show
@@ -173,7 +181,7 @@ DUBAI = timezone(timedelta(hours=4))
 def save_chat(cur, phone, name, summary, at):
     """One finished chat -> the customer's card. Same rules as the bot's Airtable save: one card per customer, the latest
     summary is replaced, "[day/month/year] summary" is added at the end of the all time summary. A new number becomes a
-    new customer; the name of a saved customer is not changed.
+    new customer; a real name of a saved customer is not changed (without a real name: add_details() below).
     Repeated chats are taken out of the all time summary (2026-12-21, user: "delete duplicates"; rules: wa_repeats.py)."""
     line = f"[{at.astimezone(DUBAI):%d/%m/%Y}] {summary}"
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("whatsapp " + phone,))      # one save per number at a time
@@ -185,10 +193,11 @@ def save_chat(cur, phone, name, summary, at):
         cid = r["id"]
     else:
         name = name or "Unknown (WhatsApp)"
-        cur.execute("INSERT INTO crm.customers (name, phone_e164, created_by) VALUES (%s, %s, 'whatsapp') RETURNING id",
-                    (name, phone))
+        cur.execute("""INSERT INTO crm.customers (name, phone_e164, acquired_channel, created_by)
+                       VALUES (%s, %s, 'whatsapp', 'whatsapp') RETURNING id""", (name, phone))
         cid = cur.fetchone()["id"]
-        audit.write(cur, "crm.customers", cid, None, {"name": name, "phone_e164": phone}, by="whatsapp")
+        audit.write(cur, "crm.customers", cid, None, {"name": name, "phone_e164": phone, "acquired_channel": "whatsapp"},
+                    by="whatsapp")
     cur.execute("""SELECT id, all_time_summary FROM crm.leads WHERE customer_id = %s AND source = 'whatsapp'
                     ORDER BY last_contact_at DESC NULLS LAST, id DESC LIMIT 1 FOR UPDATE""", (cid,))
     lead = cur.fetchone()
@@ -205,6 +214,24 @@ def save_chat(cur, phone, name, summary, at):
                     WHERE id = %s""",
                 (summary, wa_repeats.without_repeats(f"{before}\n\n{line}" if before else line), at, lead["id"]))
     return lead["id"], "updated"
+
+
+def add_details(cur, lead, profile):
+    """After a chat is saved: a customer without a real name gets one, and a customer made from WhatsApp gets the details
+    they gave in the chat (wa_names.py, 2026-12-31). A problem here never stops the chat from being saved."""
+    cur.execute("SAVEPOINT add_details")
+    try:
+        cur.execute("SELECT customer_id, all_time_summary FROM crm.leads WHERE id = %s", (lead,))
+        r = cur.fetchone()
+        if wa_names.give_name(cur, r["customer_id"], r["all_time_summary"], profile):
+            log(f"[WHATSAPP] customer {r['customer_id']} got a name")
+        filled = wa_names.give_details(cur, r["customer_id"], r["all_time_summary"])
+        if filled:
+            log(f"[WHATSAPP] customer {r['customer_id']}: added {', '.join(filled)}")
+        cur.execute("RELEASE SAVEPOINT add_details")
+    except Exception as ex:
+        cur.execute("ROLLBACK TO SAVEPOINT add_details")
+        log(f"[WHATSAPP] message {lead}: customer details not added ({str(ex)[:150]}) - the chat itself is saved")
 
 
 @whatsapp_bp.post("/whatsapp/incoming")
@@ -241,11 +268,44 @@ def whatsapp_incoming():
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         lead, what = save_chat(cur, phone, txt("name", 200), summary, at)
+        add_details(cur, lead, txt("name", 200))
         conn.commit()
         log(f"[WHATSAPP] from the bot: message {lead} {what}")
         return jsonify({"ok": True, "id": lead, "result": what})
     finally:
         conn.close()
+
+
+# ============================================================ SECTION 4: names of the customers saved before
+def names_job(save):
+    from newdb import secret_ok
+    if not secret_ok():
+        return jsonify({"ok": False, "error": "wrong secret"}), 403
+    conn = _hooks["connect"]()
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        report = wa_names.fill_names(cur)
+        if save:
+            conn.commit()
+        else:
+            conn.rollback()
+        log(f"[WHATSAPP] names {'saved' if save else 'test'}: {report['names_found_in_the_chats']} found")
+        return jsonify({"ok": True, "result": "SAVED" if save else "TEST - nothing saved. Open /whatsapp-names/run to save.",
+                        **report})
+    finally:
+        conn.close()
+
+
+@whatsapp_bp.get("/whatsapp-names/test")
+def names_test():
+    """Shows which names would be added; saves nothing."""
+    return names_job(save=False)
+
+
+@whatsapp_bp.get("/whatsapp-names/run")
+def names_run():
+    """Adds them. Safe to repeat."""
+    return names_job(save=True)
 
 
 def init(connect):

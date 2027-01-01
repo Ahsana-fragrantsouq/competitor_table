@@ -14,6 +14,8 @@ orders / without WhatsApp messages does not get that link.
 copying from Airtable again writes over them.
 "Edit name" (2026-12-31, user: "add edit customer name option in customers.first do in test"): button next to the name on
 the list and on the details page; saved by crm_new.py (POST /customers/name). Copying from Airtable keeps a changed name.
+A customer without orders shows "0 orders" (2027-01-01, user: "for the customers from whatsapp if they have no orders
+show zero orders").
 Edit name: PRODUCTION 2027-01-01 (user: "now do these changes in live step by step"), same code as the test site.
 
 PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM on the live site (step 1 = Orders,
@@ -208,7 +210,7 @@ LIST_HTML = TOP_HTML + NAME_HTML + """
 {% for c in rows %}
 <div class="card">
   <div class="titlerow">{{ name_box(c) }}
-    <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}No orders{% endif %}</div></div>
+    <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}0 orders{% endif %}</div></div>
   {{ facts(c) }}
   {% if c.orders or (c.has_chat and has_page('whatsapp')) or can('crm.delete') %}<div class="links">
     {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
