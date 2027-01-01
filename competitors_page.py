@@ -39,7 +39,7 @@ import link_edit                                          # 'Edit link' for admi
 import barcode_edit                                       # 'Edit' our barcode for admins (barcode_edit.py)
 import stock_edit                                         # 'Edit' our stock for admins -> Shopify (stock_edit.py)
 try:                                                      # menu Bundle (bundle.py) - OPTIONAL (2026-11-13):
-    import bundle                                         # live site without bundle.py -> no Bundle menu
+    import bundle                                         # live site without bundle.py -> no Bundles in the Item Master menu
 except ImportError:
     bundle = None
     print("[BUNDLE] bundle.py not found -> Bundle menu hidden", flush=True)
@@ -295,6 +295,7 @@ NAV_CSS = """
  .ddmenu a:hover{background:var(--bg)}
  .ddmenu a.cur{color:#f2d675;font-weight:600}
  .ddmenu .n{color:var(--muted);font-size:13px}
+ .ddmenu a.sub{margin-left:18px;padding:8px 12px;font-size:14px;border-left:2px solid var(--line);border-radius:0 8px 8px 0}
 """
 
 NAV_HTML = """
@@ -329,25 +330,19 @@ NAV_HTML = """
     </div>
   </details>{% endif %}
   {# Item Master dropdown: product list (item_master.py), new item form (item_create.py), button runs (run_history.py) #}
-  {% if item_options %}<details class="dd" id="ddItem">
-    <summary class="{{ 'on' if active == 'item' else '' }}">Item Master<span class="car">&#9662;</span></summary>
+  {# TEST SITE (2026-12-31, user: "move this bundle option to inside item master option and create bundle form as sub
+     option inside"; PRODUCTION 2027-01-01): Bundles (bundle.py BUNDLE_OPTIONS) is the last line here, Create bundle form indented under it #}
+  {% if item_options or bundle_options %}<details class="dd" id="ddItem">
+    <summary class="{{ 'on' if active in ('item', 'bundle') else '' }}">Item Master<span class="car">&#9662;</span></summary>
     <div class="ddmenu">
       {% for key, url, label in item_options %}
       <a href="{{ url }}" class="{{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
       {% endfor %}
-    </div>
-  </details>{% endif %}
-  {# Bundle dropdown (bundle.py BUNDLE_OPTIONS, 2026-11-12): Create bundle form - content added later #}
-  {% if bundle_options %}
-  <details class="dd" id="ddBundle">
-    <summary class="{{ 'on' if active == 'bundle' else '' }}">Bundle<span class="car">&#9662;</span></summary>
-    <div class="ddmenu">
       {% for key, url, label in bundle_options %}
-      <a href="{{ url }}" class="{{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
+      <a href="{{ url }}" class="{{ 'sub' if key != 'bundle-list' else '' }} {{ 'cur' if key == cur_key else '' }}"><span>{{ label }}</span></a>
       {% endfor %}
     </div>
-  </details>
-  {% endif %}
+  </details>{% endif %}
   {# CRM dropdown (orders.py CRM_OPTIONS; test 2026-12-15, production 2026-12-18): only the pages the role may see
      (2026-12-31) and that are installed (orders.crm_menu) #}
   {% if crm_options %}
@@ -446,7 +441,7 @@ def visible_links(options):
 
 
 def render_nav(active, cur_key, counts):
-    """Menu bar HTML. active = 'competitor' / 'shop' / 'settings' / 'item' (Item Master)."""
+    """Menu bar HTML. active = 'competitor' / 'shop' / 'settings' / 'item' (Item Master) / 'bundle' (inside Item Master)."""
     shops = [s["label"] for s in SOURCES if s["key"] != "competitor" and s.get("menu") != "brands"]
     print(f"[MENU] Building menu: active={active!r} current page={cur_key!r} | "
           f"Competitors dropdown has {len(shops)} shops: {', '.join(shops)}", flush=True)
