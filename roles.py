@@ -85,7 +85,7 @@ PERMISSION_HELP = {
     "orders.delete": "Remove (order card)",
     "customers.view": "Customers page and the customer's details with order history",
     "customers.create": "Create new customer",
-    "customers.edit": "Edit name",
+    "customers.edit": "Edit name, Edit number",
     "customers.delete": "Remove (customer card), also removes their WhatsApp messages",
     "whatsapp.view": "WhatsApp messages page, Chat link on the customer card",
     "crm.campaigns": "(not built yet)",
