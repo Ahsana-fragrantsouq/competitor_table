@@ -2,6 +2,7 @@
 CRM -> Orders -> "Mark as fulfilled"  (POST /orders/fulfill)                          TEST SITE 2026-12-29, PRODUCTION 2026-12-31
 =============================================================================================================
 PRODUCTION (2026-12-31, user: "yes prepare the first four for live without notify customer"): moved from the test site.
+PRODUCTION (2027-01-01, user: "message received in whatsapp, prepare notify customer for live"): Notify customer (order_notify.py).
 User (2026-12-29, 2 screenshots of a Shopify order): "Add fulfillment option in orders like in shopify (include tracking
 number and shipping carrier ) currently for shipping carrier add aramex,professional and other to add other carriers.
 first do in test".
@@ -20,7 +21,8 @@ again; the shipment stays on the card as cancelled). Both are done in Shopify to
 Saves into our database (sales.orders: shipping status, courier, tracking number, shipped date; every shipment in
 raw -> 'shipments') + one row in the Change history.
 User (2026-12-29): "update in shopify also": an order of fragrantsouq.com is marked as fulfilled in Shopify too (same
-products, tracking numbers, carrier; Shopify sends NO message to the customer). Shopify first: when it refuses, nothing is
+products, tracking numbers, carrier; Shopify only
+tells the customer when "Notify customer" is on, order_notify.py). Shopify first: when it refuses, nothing is
 saved here either. The TEST SITE only writes to the DEV store (SHOPIFY_SHOP): an order that is not in that store (the live
 store's orders) is saved here only, and the card says so. Amazon and the other channels are never changed.
 The Shopify app needs the scopes read_orders and write_merchant_managed_fulfillment_orders (read_all_orders for orders
@@ -113,8 +115,8 @@ FIND_ORDER = """query($id: ID!) { order(id: $id) { name cancelledAt displayFulfi
 CREATE = """mutation($f: FulfillmentInput!) { fulfillmentCreate(fulfillment: $f) { fulfillment { id status }
   userErrors { field message } } }"""
 STATES = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on Fulfillment { id status } } }"
-RETRACK = """mutation($id: ID!, $t: FulfillmentTrackingInput!) { fulfillmentTrackingInfoUpdate(fulfillmentId: $id,
-  trackingInfoInput: $t, notifyCustomer: false) { fulfillment { id } userErrors { field message } } }"""
+RETRACK = """mutation($id: ID!, $t: FulfillmentTrackingInput!, $n: Boolean) { fulfillmentTrackingInfoUpdate(fulfillmentId: $id,
+  trackingInfoInput: $t, notifyCustomer: $n) { fulfillment { id } userErrors { field message } } }"""
 CANCEL = "mutation($id: ID!) { fulfillmentCancel(id: $id) { fulfillment { id } userErrors { field message } } }"
 BY_HAND = "not updated (please change it in Shopify too)"
 
@@ -169,7 +171,7 @@ def _made_before(o, send, known_ids):
     return ids if total == {k: n for k, n in send.items() if n} else []
 
 
-def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids=(), urls=()):
+def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids=(), urls=(), notify=False):
     """Marks the same pieces as fulfilled in Shopify. Returns (words shown on the card - None = not a Shopify order -,
     Shopify's fulfillment ids, needed for Edit tracking / Cancel fulfillment).
     It sends only what Shopify still has more to send than we have after this shipment, so a second try (the answer got
@@ -231,7 +233,7 @@ def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids
                     "Nothing was saved.")
     tracking = {k: v for k, v in (("company", carrier), ("numbers", numbers), ("urls", urls)) if v}
     for job in jobs:                                               # one call per Shopify location
-        f = {"lineItemsByFulfillmentOrder": [job], "notifyCustomer": False}
+        f = {"lineItemsByFulfillmentOrder": [job], "notifyCustomer": notify}
         if tracking:
             f["trackingInfo"] = tracking
         ids.append(_change(CREATE, "fulfillmentCreate", {"f": f})["id"])
@@ -263,7 +265,7 @@ def change_in_shopify(s, numbers=None, carrier=None, cancel=False, urls=()):
     if urls or s.get("linked"):                    # an empty list takes the link of the carrier before away
         t["urls"] = list(urls)
     for i in alive:
-        _change(RETRACK, "fulfillmentTrackingInfoUpdate", {"id": i, "t": t})
+        _change(RETRACK, "fulfillmentTrackingInfoUpdate", {"id": i, "t": t, "n": False})
     return note if (note or "").startswith("updated") else "updated"
 
 
@@ -344,22 +346,29 @@ def fulfill(cur, b):
     if any(left.values()) and not want:
         raise Wrong("Please tick at least one product.")
     numbers, carrier, urls = read_tracking(cur, b)
+    notify = b.get("notify") is True                  # Notify customer (order_notify.py, 2026-12-30)
+    if notify and not urls:
+        raise Wrong("To notify the customer, please type the tracking number and choose a carrier that has a tracking link "
+                    "(Settings, Orders).")
     known = [x for s in shipments for x in s.get("shopify_ids") or []]
     shopify, ids = send_to_shopify(o["channel_code"], o["external_order_id"], lines, left, want, numbers, carrier, known,
-                                   urls)
+                                   urls, notify)
 
     now = datetime.now(timezone.utc)
     items = [{"sku": ln["sku"], "title": ln["title"], "qty": want[ln["id"]]} for ln in lines if ln["id"] in want]
     shipments = shipments + [{"at": now.isoformat(timespec="seconds"), "by": g.get("user"), "carrier": carrier,
                               "tracking": numbers, "items": items, "shopify": shopify,
                               "shopify_ids": ids, "linked": bool(urls)}]
+    if notify and ids and (shopify or "").startswith("updated"):       # Shopify sent its email with this fulfillment
+        shipments[-1]["notified"] = {"shopify_done": True, "shopify": "Shopify notified"}
     done = sum(left.values()) == sum(want.values())
     new = {k: v or o[k] for k, v in carrier_and_tracking(shipments).items()}
     new.update(fulfillment_status="fulfilled" if done else "partial", fulfilled_at=now if done else o["fulfilled_at"])
     store(cur, o, shipments, new, ({}, {"shipped_products": words(items), "shopify": shopify}))
     log(f"[FULFILL] {g.get('user')}: order {o['order_number']} (id {o['id']}) -> {new['fulfillment_status']}, "
         f"{sum(want.values())} pieces, carrier {carrier or '-'}, {len(numbers)} tracking numbers, Shopify: {shopify or '-'}")
-    return {"id": o["id"], "status": new["fulfillment_status"], "shopify": shopify}
+    return {"id": o["id"], "status": new["fulfillment_status"], "shopify": shopify, "shipment": len(shipments) - 1,
+            "at": shipments[-1]["at"]}
 
 
 def pick_shipment(o, b):
@@ -382,6 +391,8 @@ def edit_tracking(cur, b):
     if numbers == s["tracking"] and carrier == s["carrier"] and not (urls and s.get("shopify_ids")):
         return {"id": o["id"]}
     before = " ".join([s["carrier"] or ""] + s["tracking"]).strip() or None
+    if numbers != s["tracking"] or carrier != s["carrier"]:
+        s.pop("notified", None)                       # the customer has the old number: Notify customer comes back
     s["shopify"] = change_in_shopify(s, numbers, carrier, urls=urls)
     s["carrier"], s["tracking"], s["linked"] = carrier, numbers, bool(urls)
     store(cur, o, shipments, carrier_and_tracking(shipments),
@@ -449,6 +460,8 @@ FORM_CSS = """
  .ship button.plain{background:none;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:0 14px;
       min-height:42px;font-size:15px;cursor:pointer}
  .ship button.more{margin-top:8px;min-height:36px;font-size:14px}
+ .notifybox{display:flex;align-items:center;gap:10px;margin-top:14px;cursor:pointer;flex-wrap:wrap} .notifybox small{color:var(--muted)}
+ .notifybox input{width:20px;height:20px;accent-color:#f2d675}
  .ship .end{display:flex;justify-content:flex-end;gap:8px;margin-top:14px} .ship .said{margin-top:8px;text-align:right}
  .sent{list-style:none;margin:12px 0 0;padding:0;font-size:14px;color:var(--muted)} .sent li{margin-top:8px;overflow-wrap:anywhere}
  .sent a{color:var(--gold)} .sent .gone{text-decoration:line-through} .sent .acts{margin-top:6px} .sent .ship{margin-top:8px}
@@ -472,9 +485,10 @@ FORM_HTML = """
   </div>{% endmacro %}
 {% if o.shipments %}<ul class="sent">
   {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ s.carrier or '' }}{% if s.tracking %} {{ track_links(s.track, not s.cancelled) }}{% elif not s.carrier %}no carrier or tracking number{% endif %}
-    {%- for i in s['items'] %}{{ ' - ' if loop.first else ', ' }}{{ i.qty }} x {{ i.sku or i.title }}{% endfor %}</span>{% if s.cancelled %} - Cancelled{% endif %}{% if s.shopify %} - Shopify: {{ s.shopify }}{% endif %}
+    {%- for i in s['items'] %}{{ ' - ' if loop.first else ', ' }}{{ i.qty }} x {{ i.sku or i.title }}{% endfor %}</span>{% if s.cancelled %} - Cancelled{% endif %}{% if s.shopify %} - Shopify: {{ s.shopify }}{% endif %}{% if s.notified %}<br>Customer: {{ [s.notified.shopify, s.notified.whatsapp]|select|join('; ') }}{% endif %}
     {% if can('orders.edit') and not s.cancelled and o.fulfillment_status != 'cancelled' %}<div class="acts">
       {% if o.fulfillment_status in ('fulfilled', 'partial') %}<button type="button" class="act undo" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}">Cancel fulfillment</button>{% endif %}
+      {% if o.fulfillment_status in ('fulfilled', 'partial') and not (s.notified and s.notified.shopify_done and s.notified.whatsapp_done) %}<button type="button" class="act notify" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}" data-test="{{ '1' if test_site else '' }}">Notify customer</button>{% endif %}
       <button type="button" class="act edit" aria-expanded="false">Edit tracking</button>
       <form class="ship" data-url="/orders/edit-tracking" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}" autocomplete="off" hidden>
         {{ track_fields(s.tracking, s.carrier) }}
@@ -488,6 +502,7 @@ FORM_HTML = """
     <span><input class="qty" type="number" min="1" max="{{ l.left }}" step="1" value="{{ l.left }}" required
       aria-label="Quantity of {{ l.sku or l.title }}"> of {{ l.left }}</span></div>{% endfor %}
   {{ track_fields([], '') }}
+  <label class="notifybox"><input type="checkbox" name="notify"> Notify customer <small>(Shopify email + WhatsApp{{ ', test site: WhatsApp only to the test number' if test_site }})</small></label>
   <div class="end"><button type="button" class="plain cancel">Cancel</button><button type="submit" class="go">Mark as fulfilled</button></div>
   <div class="said" role="status"></div>
 </form>{% endif %}
@@ -526,9 +541,15 @@ FORM_JS = """
       go.disabled = true; said.className = "said"; said.textContent = "Saving...";
       fetch(f.dataset.url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
             id: f.dataset.id, shipment: f.dataset.n, at: f.dataset.at, items: items, carrier: f.carrier.value,
+            notify: !!(f.notify && f.notify.checked),
             tracking: Array.from(f.querySelectorAll("[name=tracking]")).map(function (t) { return t.value; })})})
         .then(function (r) { return r.json(); })
-        .then(function (x) { if (!x.ok) throw new Error(x.error); location.reload(); })
+        .then(function (x) {
+          if (!x.ok) throw new Error(x.error);
+          if (!(f.notify && f.notify.checked)) return location.reload();
+          said.textContent = "Saved. Notifying the customer...";
+          return notifyCustomer(f.dataset.id, x.shipment, x.at).then(function () { location.reload(); });
+        })
         .catch(function (x) { said.className = "said bad"; said.textContent = "Not saved: " + x.message; go.disabled = false; });
     });
   });
