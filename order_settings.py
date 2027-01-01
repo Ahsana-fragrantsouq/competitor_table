@@ -12,7 +12,7 @@ other link opens as it is. With a link the tracking number can be clicked on the
 Shopify with the shipment (Shopify does not know Aramex / Professional in the UAE and makes no link by itself).
 Removing or renaming a carrier does not change orders that were shipped before.
 
-Saved in app_settings 'shipping_carriers' (JSON list of {"name", "link"}) + Change history. Who: permission crm.edit.
+Saved in app_settings 'shipping_carriers' (JSON list of {"name", "link"}) + Change history. Who: permission settings.orders.
 """
 import json
 import re
@@ -127,13 +127,13 @@ def save_carrier(cur, b):
 @order_settings_bp.post("/settings/orders/carrier")
 def settings_carrier():
     from crm_new import save                     # permission check, database, error texts of the CRM forms
-    return save(save_carrier, "crm.edit")
+    return save(save_carrier, "settings.orders")
 
 
 # ============================================================ SECTION 3: the page (inside Settings, competitors_page.py 8b3)
 BOX_HTML = """
 {% if not allowed %}
-<div class="empty"><b>Your role cannot change the shipping carriers.</b><br>Ask an admin (Role management: CRM, Edit).</div>
+<div class="empty"><b>Your role cannot change the shipping carriers.</b><br>Ask an admin (Role management: Settings, Change shipping carriers).</div>
 {% else %}
 <style>
  .cform input{min-width:0} .cform .cname{flex:1 1 180px} .cform .clink{flex:3 1 320px}
@@ -189,4 +189,4 @@ BOX_HTML = """
 
 def render_box(cur):
     import auth
-    return render_template_string(BOX_HTML, allowed=auth.can("crm.edit"), carriers=carriers(cur))
+    return render_template_string(BOX_HTML, allowed=auth.can("settings.orders"), carriers=carriers(cur))

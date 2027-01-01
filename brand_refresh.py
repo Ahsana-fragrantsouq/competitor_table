@@ -101,7 +101,7 @@ RF_TOP = """<button type="button" class="rf-all" onclick="rfStart(null, this)"
 RF_MSG = """<div class="rfmsg" id="rfmsg" hidden></div>"""
 
 # one per brand row (b = brand row), before the product count
-RF_ROW = """{% if can('items.edit') %}<button type="button" class="rf-one" data-brand="{{ b.brand }}" onclick="rfStart(this.dataset.brand, this)"
+RF_ROW = """{% if can('brands.edit') %}<button type="button" class="rf-one" data-brand="{{ b.brand }}" onclick="rfStart(this.dataset.brand, this)"
           title="Refresh {{ b.brand }}: its products in Item Master + competitor table (links, prices, stock)">&#x21bb;</button>{% endif %}"""
 
 RF_JS = """<script>
@@ -156,7 +156,7 @@ RF_JS = """<script>
 @refresh_bp.post("/brands/refresh")
 def refresh_start():
     """Body {"brand": "Afnan"} = one brand, {"brand": null} = ALL brands. Admins only."""
-    if not can("items.edit"):
+    if not can("brands.edit"):
         log(f"[REFRESH] Refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     brand = ((request.get_json(silent=True) or {}).get("brand") or "").strip() or None

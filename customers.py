@@ -22,7 +22,7 @@ PRODUCTION (2026-12-18, user: "yes start stage 2 customers"): step 2 of the CRM 
 step 3 = WhatsApp messages). Same code as the test site.
 The "Chat" link is only shown when the WhatsApp messages page is installed (orders.has_page, step 3).
 
-Who: permission crm.view (Settings -> Role management); Edit name = crm.edit.
+Who: permission customers.view (Settings -> Role management); Edit name = customers.edit.
 
 Where things are:
   SECTION 1  read customers -> find_customers() (search, 2 filters), one_customer() (details + order history)
@@ -147,12 +147,12 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 """
 
 # "Edit name" next to the customer's name (2026-12-31, user: "add edit customer name option in customers.first do in
-# test"): the name becomes a text box with Save / Cancel. Only for roles with crm.edit. List page and details page.
+# test"): the name becomes a text box with Save / Cancel. Only for roles with customers.edit. List page and details page.
 NAME_HTML = """
 {% macro name_box(c) %}<div class="namebox" data-id="{{ c.id }}">
   <div class="nameshow"><span class="title">{{ c.name or '(no name)' }}</span>
-    {% if can('crm.edit') %}<button type="button" class="editname" aria-label="Edit name of {{ c.name or '(no name)' }}">Edit name</button>{% endif %}</div>
-  {% if can('crm.edit') %}<form class="ref nameform" hidden><input name="name" maxlength="200" autocomplete="off" required
+    {% if can('customers.edit') %}<button type="button" class="editname" aria-label="Edit name of {{ c.name or '(no name)' }}">Edit name</button>{% endif %}</div>
+  {% if can('customers.edit') %}<form class="ref nameform" hidden><input name="name" maxlength="200" autocomplete="off" required
       aria-label="Customer name" value="{{ c.name or '' }}"><button type="submit">Save</button><button type="button" class="stop">Cancel</button></form>
   <div class="said" role="status"></div>{% endif %}</div>{% endmacro %}
 <style>
@@ -205,17 +205,17 @@ LIST_HTML = TOP_HTML + NAME_HTML + """
 </form>
 <div class="info inforow"><span><b>{{ '{:,}'.format(total) }}</b> customer{{ '' if total == 1 else 's' }}, latest order first.
   {% if q or channel or tag %}<a href="/customers">Show all</a>{% endif %}</span>
-  {# 2026-12-19, user: "seperate options for create ,edit ,delete": Create = crm.create, Remove = crm.delete #}
-  {% if can('crm.create') %}<a class="pbtn" href="/customers/new">+ Create new customer</a>{% endif %}</div>
+  {# 2026-12-19, user: "seperate options for create ,edit ,delete": Create = customers.create, Remove = customers.delete #}
+  {% if can('customers.create') %}<a class="pbtn" href="/customers/new">+ Create new customer</a>{% endif %}</div>
 {% for c in rows %}
 <div class="card">
   <div class="titlerow">{{ name_box(c) }}
     <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}0 orders{% endif %}</div></div>
   {{ facts(c) }}
-  {% if c.orders or (c.has_chat and has_page('whatsapp')) or can('crm.delete') %}<div class="links">
+  {% if c.orders or (c.has_chat and has_page('whatsapp') and can('whatsapp.view')) or can('customers.delete') %}<div class="links">
     {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
-    <span class="right">{% if c.has_chat and has_page('whatsapp') %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}
-    {% if can('crm.delete') %}<button type="button" class="remove" data-id="{{ c.id }}" data-name="{{ c.name or '(no name)' }}"
+    <span class="right">{% if c.has_chat and has_page('whatsapp') and can('whatsapp.view') %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}
+    {% if can('customers.delete') %}<button type="button" class="remove" data-id="{{ c.id }}" data-name="{{ c.name or '(no name)' }}"
       data-orders="{{ c.orders }}" data-chat="{{ 1 if c.has_chat else '' }}">Remove</button>{% endif %}</span></div>{% endif %}
 </div>
 {% else %}<div class="empty">No customers found.</div>
@@ -285,7 +285,7 @@ ONE_HTML = TOP_HTML + NAME_HTML + """
 {% for o in orders %}
 <div class="card">
   <div class="titlerow">
-    <div><div class="title"><a href="/orders?{{ {'q': o.external_order_id or o.order_number or ''}|urlencode }}">Order {{ o.order_number or '(no number)' }}</a></div>
+    <div><div class="title">{% if can('orders.view') %}<a href="/orders?{{ {'q': o.external_order_id or o.order_number or ''}|urlencode }}">Order {{ o.order_number or '(no number)' }}</a>{% else %}Order {{ o.order_number or '(no number)' }}{% endif %}</div>
       <div class="cust">{{ o.order_day.strftime('%d %b %Y') }}{% if o.external_order_id %} · {{ o.external_order_id }}{% endif %}</div></div>
     <div class="total">{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}</div>
   </div>

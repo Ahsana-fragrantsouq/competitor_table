@@ -14,7 +14,7 @@ Cancelled. It cannot be undone (Shopify has no undo either), so the page asks fi
   - A later Shopify / Amazon message that still says "not shipped" does not undo it (fulfillment.keep_status).
 Kept in sales.orders: fulfillment_status 'cancelled' and raw -> 'cancelled_here' {at, by, shopify}; + Change history.
 
-Who: permission crm.edit.
+Who: permission orders.edit.
 """
 import json
 import time
@@ -93,11 +93,11 @@ def cancel_order(cur, b):
 @order_cancel_bp.post("/orders/cancel")
 def order_cancel():
     from crm_new import save                     # permission check, database, error texts of the CRM forms
-    return save(cancel_order, "crm.edit")
+    return save(cancel_order, "orders.edit")
 
 
 # ============================================================ the button on the order card (used by orders.py)
-BUTTON_HTML = """{% if can('crm.edit') and o.fulfillment_status == 'unfulfilled' %}<button type="button" class="cancelorder" data-id="{{ o.id }}"
+BUTTON_HTML = """{% if can('orders.edit') and o.fulfillment_status == 'unfulfilled' %}<button type="button" class="cancelorder" data-id="{{ o.id }}"
       data-name="{{ o.order_number or '(no number)' }}" data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}"
       data-shopify="{{ '1' if o.channel_code == 'web_uae' and o.external_order_id else '' }}">Cancel order</button>{% endif %}"""
 

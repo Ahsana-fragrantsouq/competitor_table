@@ -91,10 +91,11 @@ def is_phone():
 
 
 def is_admin():
-    """Role management (2026-12-11): the photo extractor needs the permission 'extractor.use'
+    """Role management (2026-12-11; 2026-12-31: View / Create / Edit / Delete separately): every page needs
+    'extractor.view'; uploading = extractor.create, SKUs = extractor.edit, deleting = extractor.delete (auth.PATH_PERMISSIONS).
     (Admin / Main admin have it; tick it for other roles on Settings -> Role management)."""
     from auth import can
-    return can("extractor.use")
+    return can("extractor.view")
 
 
 @extractor_bp.before_request
@@ -652,6 +653,10 @@ def _nav():
 
 @extractor_bp.route("/")
 def index():
+    # 2026-12-31: a role that may not upload photos starts at the saved data
+    from auth import can
+    if not can("extractor.create"):
+        return redirect("/extractor/m/data" if is_phone() else "/extractor/data")
     # Phones open the camera-first app; add ?desktop=1 to force the normal page.
     if is_phone() and request.args.get("desktop") != "1":
         return redirect("/extractor/m/")
@@ -660,6 +665,9 @@ def index():
 
 @extractor_bp.route("/m/")
 def phone_app():
+    from auth import can
+    if not can("extractor.create"):                         # 2026-12-31: no camera page without the Create tick
+        return redirect("/extractor/m/data")
     return render_template("extractor/m_app.html")
 
 

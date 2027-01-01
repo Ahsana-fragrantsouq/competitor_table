@@ -604,7 +604,7 @@ IM_HTML = """<!doctype html><html><head><title>Item Master - Competitors</title>
       @@WEB_HTML@@
       </div>
       {# QA FIX M6 (2026-12-02): who changed this product, when, old -> new (audit.py, page /history) #}
-      {% if admin %}<a href="/history?record={{ r.fi_record_id|urlencode }}" target="_blank" style="font-size:13px">Change history</a>{% endif %}
+      {% if can('history.view') %}<a href="/history?record={{ r.fi_record_id|urlencode }}" target="_blank" style="font-size:13px">Change history</a>{% endif %}
     </div>
   </div>
   <div class="meta">{% if r.brand %}Brand <b>{{ r.brand }}</b>{% endif %}{% if r.brand and r.sku %} · {% endif %}{% if r.sku %}SKU <b>{{ r.sku }}</b>{% endif %}{% if r.barcode and (r.brand or r.sku) %} · {% endif %}{% if r.barcode %}Barcode <b>{{ r.barcode }}</b>{% endif %}</div>

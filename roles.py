@@ -21,6 +21,10 @@ Rules:
     and CRM have View (tick next to the heading) + Create + Edit + Delete. Ticking Create / Edit / Delete also ticks
     View (you cannot change what you cannot see); unticking View unticks them. Competitor table: View = its heading tick.
 
+  - TEST SITE (2026-12-31, user: "add crm ,photo extractor and all the options that present in competitor syestem  in role
+    management"): every page of the menu has its own box, CRM is split into Orders, Customers and WhatsApp messages, and
+    the Photo extractor has View + Create + Edit + Delete. The menu shows only the pages a role may see.
+
 Where things are:
   SECTION 1  PERMISSION_HELP  -> what each permission opens (shown under its tick box)
   SECTION 2  render_box()     -> the page (inserted into Settings, competitors_page.py SECTION 8b2)
@@ -42,36 +46,57 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: what each permission opens
-GROUPS = [("competitor", "Competitor table"), ("pricing", "Prices"), ("settings", "Settings"),
-          ("items", "Item Master"), ("bundles", "Bundles"), ("extractor", "Photo extractor"),
-          ("crm", "CRM"), ("purchasing", "Purchasing"), ("users", "Users")]
+# 2026-12-31 (user: "add crm ,photo extractor and all the options that present in competitor syestem  in role management"):
+# one box for every page of the menu, in the order of the menu
+GROUPS = [("competitor", "Competitor table"), ("pricing", "Competitor table: prices"), ("shops", "Competitors"),
+          ("brandstore", "Brands Store"), ("settings", "Settings"), ("users", "Settings: users and roles"),
+          ("items", "Item Master"), ("runs", "Item Master: Run history"), ("history", "Item Master: Change history"),
+          ("brands", "Item Master: Brands"), ("bundles", "Bundles"), ("orders", "CRM: Orders"),
+          ("customers", "CRM: Customers"), ("whatsapp", "CRM: WhatsApp messages"), ("crm", "CRM: campaigns"),
+          ("extractor", "Photo extractor"), ("purchasing", "Purchasing")]
 PERMISSION_HELP = {
-    "competitor.view": "Competitor table, Competitors and Brands Store pages",
+    "competitor.view": "Competitor table page",
     "competitor.match": "OK / Not OK, Edit link, Add new link, Manual sync, Run again, shop downloads and matching",
-    "pricing.update": "Update price, LOP / MOP, Skip automatic price, Load prices from Shopify",
-    "settings.pricing": "Auto discount rate, brand rates, automatic brands, daily update times",
+    "pricing.update": "LOP / MOP, Update price (the button is only for admins), Skip automatic price, Load prices from Shopify",
+    "shops.view": "Every shop in the Competitors menu",
+    "brandstore.view": "Every shop in the Brands Store menu",
+    "settings.view": "Auto discount rate, Automate and Orders pages in Settings",
+    "settings.pricing": "Save on Auto discount rate, brand rates, Automatic price history page",
+    "settings.automate": "Run 1 brands a day (Automate), Auto ticks on the Brands page",
+    "settings.orders": "Settings -> Orders: add, change and remove shipping carriers",
+    "users.manage": "Settings -> User management and Role management",
     # 2026-12-19: Create / Edit / Delete separately, View = the tick next to the heading
-    "items.view": "Item Master pages (Item Master, Run history, Brands)",
-    "items.create": "Create a new item, Brands: Create new, Create in website",
-    "items.edit": "Edit, barcode, stock, description, Load from Airtable, Brands: Refresh, "
-                  "Sync the stock, Change history",
+    "items.view": "Item Master page",
+    "items.create": "Create a new item, Create in website",
+    "items.edit": "Edit, barcode, stock, description, Load from Airtable, Sync the stock",
     "items.delete": "Delete (Item Master card)",
+    "runs.view": "Run history page",
+    "history.view": "Change history page and the Change history links on the cards (all lists, who changed what)",
+    "brands.view": "Brands page",
+    "brands.create": "Create new (brand)",
+    "brands.edit": "Refresh all, Refresh one brand",
     "bundles.view": "Bundles pages",
     "bundles.create": "Create bundle, Preview / Load bundles from Airtable, Create / Update in website",
     "bundles.edit": "Edit, Create product description",
     "bundles.delete": "Delete (bundle card)",
-    "crm.view": "CRM: Orders, Customers and WhatsApp messages pages",
-    "crm.create": "Create new order, Create new customer",
-    "crm.edit": "Type a payment reference, Mark as fulfilled, Edit tracking, Cancel fulfillment, Cancel order (Orders), "
-                "Settings -> Orders (shipping carriers)",
-    "crm.delete": "Remove order, Remove customer",
-    "crm.campaigns": "(CRM pages are not built yet)",
-    "extractor.use": "Photo extractor: every page and button",
+    "orders.view": "Orders page",
+    "orders.create": "Create new order",
+    "orders.edit": "Payment reference, Mark as fulfilled, Edit tracking, Cancel fulfillment, Cancel order",
+    "orders.delete": "Remove (order card)",
+    "customers.view": "Customers page and the customer's details with order history",
+    "customers.create": "Create new customer",
+    "customers.edit": "Edit name",
+    "customers.delete": "Remove (customer card), also removes their WhatsApp messages",
+    "whatsapp.view": "WhatsApp messages page, Chat link on the customer card",
+    "crm.campaigns": "(not built yet)",
+    "extractor.view": "Saved data, Search, Export Excel",
+    "extractor.create": "Upload / take a photo, Extract items, Save selected items",
+    "extractor.edit": "Generate SKU, Update SKUs",
+    "extractor.delete": "Delete selected (deleting ALL its data at once also needs Manage users)",
     "purchasing.edit": "(Purchasing pages are not built yet)",
-    "users.manage": "Settings -> User management and Role management",
 }
 FIXED_ROLE = "main_admin"                     # always everything, never changed
-SPLIT_GROUPS = ("items", "bundles", "crm")    # Create / Edit / Delete need View (2026-12-19)
+SPLIT_GROUPS = ("settings", "items", "brands", "bundles", "orders", "customers", "extractor")    # Create / Edit / Delete need View (2026-12-19)
 
 
 def back(msg=None, error=None):
@@ -84,7 +109,8 @@ ROLES_CSS = """
  .rcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
  .rhead{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
  .rhead b{font-size:18px} .rhead .umeta{margin:0}
- .rgroup{margin-top:12px}
+ .rgroups{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:12px;margin-top:14px}
+ .rgroup{border:1px solid var(--line);border-radius:12px;padding:10px 14px}
  .rgtitle{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
  .rgtitle>span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
  .rview{display:flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
@@ -93,6 +119,7 @@ ROLES_CSS = """
  .rperm{display:flex;gap:10px;align-items:flex-start;padding:6px 0;font-size:15px}
  .rperm input{width:18px;height:18px;margin-top:2px;accent-color:#f2d675;flex-shrink:0}
  .rperm small{display:block;color:var(--muted);font-size:13px;margin-top:2px}
+ .rwhat{padding:0 0 0 4px} .rwhat small{margin:4px 0 0}
  .ract{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
  .ract .save{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:9px 18px;font-size:15px;font-weight:700;cursor:pointer}
 """
@@ -127,6 +154,7 @@ ROLES_HTML = """
     <input type="hidden" name="code" value="{{ r.code }}">
     <div class="rhead"><b>{{ r.name }}</b>
       <span class="umeta">{{ r.users }} user{{ '' if r.users == 1 else 's' }}{% if r.description %} · {{ r.description }}{% endif %}</span></div>
+    <div class="rgroups">
     {% for gkey, glabel in groups %}{% set ps = r.perms_in[gkey] %}{% if ps %}
     {# 2026-12-19: the group's ".view" permission = the tick next to the heading; Create / Edit / Delete below #}
     {% set vcode = gkey ~ '.view' %}{% set v = ps|selectattr('code', 'equalto', vcode)|list|first %}
@@ -134,12 +162,14 @@ ROLES_HTML = """
       <div class="rgtitle"><span>{{ glabel }}</span>
       {% if v %}<label class="rview" title="{{ help.get(v.code, v.description) }}"><input type="checkbox" name="perm" class="viewbox" value="{{ v.code }}"{{ ' checked' if v.on else '' }}{{ ' disabled' if r.fixed or not moved else '' }}> View</label>{% endif %}
       </div>
+      {% if v %}<div class="rperm rwhat"><small>{{ help.get(v.code, '') }}</small></div>{% endif %}
       {% for p in ps if p.code != vcode %}
       <label class="rperm"><input type="checkbox" name="perm" value="{{ p.code }}"{{ ' checked' if p.on else '' }}{{ ' disabled' if r.fixed or not moved else '' }}>
         <span>{{ p.description }}<small>{{ help.get(p.code, '') }}</small></span></label>
       {% endfor %}
     </div>
     {% endif %}{% endfor %}
+    </div>
     {% if r.fixed %}<p class="hint">Super admin always has everything and cannot be changed.</p>
     {% elif moved %}
     <div class="ract"><button type="submit" class="save">Save</button>
@@ -153,7 +183,7 @@ ROLES_HTML = """
 </div>
 <script>
 console.log("[ROLES] Page: {{ roles|length }} roles, role management {{ 'on' if moved else 'not switched on yet' }}");
-// 2026-12-19: Item Master / Bundles / CRM - ticking Create / Edit / Delete ticks View; unticking View unticks them
+// 2026-12-19: boxes with View + other ticks - ticking Create / Edit / Delete ticks View; unticking View unticks them
 document.querySelectorAll(".rgroup.split").forEach(function (grp) {
   var view = grp.querySelector(".viewbox");
   if (!view) return;
@@ -183,7 +213,7 @@ def render_box():
             moved = auth.logins_moved(cur)
             if allowed:
                 cur.execute("SELECT code, description FROM ops.permissions")
-                pdesc = {r["code"]: r["description"] for r in cur.fetchall()}
+                pdesc = {r["code"]: r["description"] for r in cur.fetchall() if r["code"] not in auth.RETIRED}
                 order = [c for c in auth.ALL_PERMISSIONS if c in pdesc] + sorted(set(pdesc) - set(auth.ALL_PERMISSIONS))
                 cur.execute("""SELECT r.code, r.name, r.description,
                                       (SELECT count(*) FROM ops.users u WHERE u.role_code = r.code) AS users,
@@ -267,10 +297,11 @@ def roles_save():
         for gk in SPLIT_GROUPS:                     # 2026-12-19: Create / Edit / Delete need View (same as the page)
             if any(p.startswith(gk + ".") and p != gk + ".view" for p in wanted) and gk + ".view" in known:
                 wanted.add(gk + ".view")
-        if code == g.get("role") and "users.manage" not in wanted:
-            return back(error="You cannot take 'Manage users' away from your own role (you would be locked out).")
         cur.execute("SELECT permission_code FROM ops.role_permissions WHERE role_code = %s", (code,))
         before = {r["permission_code"] for r in cur.fetchall()}
+        wanted = (wanted - auth.RETIRED) | (before & auth.RETIRED)     # not shown on the page: stay as they are
+        if code == g.get("role") and "users.manage" not in wanted:
+            return back(error="You cannot take 'Manage users' away from your own role (you would be locked out).")
         if before == wanted:
             return back(msg=f"'{row['name']}': nothing changed.")
         cur.execute("DELETE FROM ops.role_permissions WHERE role_code = %s", (code,))
